@@ -46,7 +46,13 @@ case "${1:-}" in
         INDEX="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs-1\)/ { print $2 }' "$TMP/fit.txt")"
         [ -n "$INDEX" ] || fail "FIT has no rootfs-1 image"
         "$DUMPIMAGE" -T flat_dt -p "$INDEX" -o "$TMP/root.squashfs" "${images[0]}"
-        "$UNSQUASHFS" -no-progress -d "$TMP/root" "$TMP/root.squashfs"
+        # Extract only the files under verification. A full extraction tries
+        # to mknod /dev/console and fails for ordinary build users and CI.
+        extract=(usr/bin/adb)
+        while IFS= read -r -d '' src; do
+            extract+=("${src#"$OVERLAY/"}")
+        done < <(find "$OVERLAY" -type f -print0)
+        "$UNSQUASHFS" -no-progress -d "$TMP/root" "$TMP/root.squashfs" "${extract[@]}"
         while IFS= read -r -d '' src; do
             rel="${src#"$OVERLAY/"}"
             cmp -s "$src" "$TMP/root/$rel" || fail "Missing or changed in firmware: $rel"
