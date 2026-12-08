@@ -301,9 +301,24 @@ jobs:
           #   bank3 bit7 = KEY_LIGHTS_TOGGLE  （关灯）
           #   bank3 bit3 = KEY_WPS_BUTTON     （WPS）
           # ─────────────────────────────────────────────────────────────────
-          DTS="target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          # ★ 路径前缀的自洽治理 ★
+          #
+          # 本步骤没有 working-directory，所以跑在仓库根 —— 路径必须带 "wrt/" 前缀。
+          # 上一版写成了 "target/..."（没带前缀），文件找不到，步骤失败。
+          #
+          # 同一个文件里 LT / IMG 都带前缀，只有 DTS 漏了 ——
+          # 混写的结果就是「有时候能过、有时过不了」。
+          #
+          # 下面所有路径都从 $WRT 派生，不再手写前缀。
+          WRT="$GITHUB_WORKSPACE/wrt"
+          DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
           [ -f "$DTS" ] || { echo "ERROR: 缺少 $DTS" >&2; exit 1; }
-          PAIRS="$(python3 - "$DTS" <<'PYEOF'
+          # ★ 先确认 python 真的能用 ★
+          # 下面的解析依赖 python 运行；没有它的话解析器会静默失败，
+          # 输出一个空字符串，看起来像是键定错了 —— 不是真错。
+          PY="$(command -v python3 || command -v python)"
+          [ -n "$PY" ] || { echo "ERROR: 找不到 python3 / python" >&2; exit 1; }
+          PAIRS="$("$PY" - "$DTS" <<'PYEOF'
           import re
           import sys
 
@@ -358,7 +373,7 @@ jobs:
 
           # lights_toggle 的 USB 灯恢复：上游写死了 R10 才有的 LED_USB1，
           # 这台机器只有 LED_USB0 —— 不修的话按第二次恢复时 USB 灯回不来。
-          LT="wrt/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
+          LT="$WRT/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
           [ -f "$LT" ] || { echo "ERROR: 缺少 $LT" >&2; exit 1; }
           if grep -q 'LED_USB0' "$LT"; then
             echo "OK: lights_toggle 会恢复实际存在的 USB 灯"
@@ -370,7 +385,7 @@ jobs:
           fi
 
           # image/Makefile 里的过期包名
-          IMG="wrt/target/linux/rtl9617c/image/Makefile"
+          IMG="$WRT/target/linux/rtl9617c/image/Makefile"
           [ -f "$IMG" ] || { echo "ERROR: 缺少 $IMG" >&2; exit 1; }
           if grep -q 'mtr-nojson' "$IMG" && grep -qE 'socat conntrack$' "$IMG"; then
             echo "OK: image/Makefile 包名已修正"
@@ -424,19 +439,24 @@ jobs:
           # 一次性把路径全验一遍，失败时直接点名哪个文件找不到。
           # ==============================================================
           echo "=== 预检：引用的文件是否存在 ==="
+          #
+          # 路径全部从 $WRT 派生 —— 本步骤有 working-directory: wrt，
+          # 但 $WRT 是绝对路径，与 cwd 无关 —— 不会再出现
+          # 「wrt/wrt/...」 这种错误。
+          WRT="$GITHUB_WORKSPACE/wrt"
           MISSING=""
           for f in \
-            target/linux/rtl9617c/config-6.18 \
-            target/linux/rtl9617c/dts/rtk-taurus.dtsi \
-            target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts \
-            target/linux/rtl9617c/image/Makefile \
-            target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle
+            "$WRT/target/linux/rtl9617c/config-6.18" \
+            "$WRT/target/linux/rtl9617c/dts/rtk-taurus.dtsi" \
+            "$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts" \
+            "$WRT/target/linux/rtl9617c/image/Makefile" \
+            "$WRT/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
           do
             if [ -f "$f" ]; then
-              echo "  OK   $f"
+              echo "  OK   ${f#$WRT/}"
             else
-              echo "  MISS $f"
-              MISSING="$MISSING $f"
+              echo "  MISS ${f#$WRT/}"
+              MISSING="$MISSING ${f#$WRT/}"
             fi
           done
           if [ -n "$MISSING" ]; then
@@ -452,7 +472,9 @@ jobs:
           # ★ 先检查配置文件本身是不是合法的 kconfig 语法。
           #   make defconfig 的报错是 "missing separator"，看不出是哪一行坏了，
           #   而坏掉的行通常是编辑时混进去的行号/工具标记。
-          python3 - "$GITHUB_WORKSPACE/configs/pt1570-h10-cu-2p5g.config" <<'PYEOF'
+          PY="$(command -v python3 || command -v python)"
+          [ -n "$PY" ] || { echo "ERROR: 找不到 python3 / python" >&2; exit 1; }
+          "$PY" - "$GITHUB_WORKSPACE/configs/pt1570-h10-cu-2p5g.config" <<'PYEOF'
           import re
           import sys
           path = sys.argv[1]
@@ -564,7 +586,7 @@ jobs:
             echo "  OK $p"
           done
           # 内核侧：内建，没有 .ko 包，只能查内核 config
-          KCFG="target/linux/rtl9617c/config-6.18"
+          KCFG="$WRT/target/linux/rtl9617c/config-6.18"
           for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
                    CONFIG_USB_UAS CONFIG_USB_LEDS_TRIGGER_USBPORT; do
             grep -q "^${k}=y$" "$KCFG" \
@@ -583,8 +605,8 @@ jobs:
           #
           # 上一版把两个都指向 rtk-taurus.dtsi 了，而那个文件里
           # 根本没有 &usb3 节点 —— 插上手机依然不认。
-          DTSI="target/linux/rtl9617c/dts/rtk-taurus.dtsi"
-          DTS="target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          DTSI="$WRT/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+          DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
           grep -q 'compatible = "snps,dwc3"' "$DTSI" \
             || { echo "ERROR: DTS 里找不到 DWC3 控制器 —— USB 用不了" >&2; exit 1; }
           # ★ 不能用 `grep -A2 '&usb3 {'` —— 上游的 status = "okay" 在第 4 行，
