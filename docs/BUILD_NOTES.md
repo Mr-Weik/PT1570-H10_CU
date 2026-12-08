@@ -69,6 +69,77 @@ LINECOMMENT "//".*\n
 
 ---
 
+## 1b. CI 里的路径：`working-directory` 与路径前缀
+
+### 现象
+
+CI 的 **Configure** 步骤失败（前面 15 个步骤全过）：
+
+```
+awk: fatal: cannot open file `wrt/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts'
+      for reading: No such file or directory
+```
+
+### 原因
+
+这个步骤已经有：
+
+```yaml
+      - name: Configure
+        working-directory: wrt
+```
+
+但脚本里的路径又带了 `wrt/` 前缀：
+
+```bash
+KCFG="wrt/target/linux/rtl9617c/config-6.18"
+DTSI="wrt/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+```
+
+实际就在找 `wrt/wrt/target/...` —— 自然找不到。
+
+同一个步骤里还有两个错：
+
+| 错误 | 说明 |
+|---|---|
+| `$DTS` 变量从未定义 | 它只在另一个 step（“Verify the patches really landed”）里定义过 —— 不同 step 不共享 shell 变量 |
+| `$DTSI` 查错了文件 | `&usb3` 节点在板级 `rtl9617c-pt1570-h10-cu.dts` 里，不在 `rtk-taurus.dtsi` 里 |
+
+### 两个文件的职责分工
+
+| 文件 | 里面有什么 |
+|---|---|
+| `rtk-taurus.dtsi` | 公共的超级中断控制器定义，包含 `compatible = "snps,dwc3"` |
+| `rtl9617c-pt1570-h10-cu.dts` | 板级配置，`&usb3` 节点在这里（含 `status = "okay"`） |
+
+### 修法
+
+1. 路径去掉 `wrt/` 前缀（步骤已在 `wrt/` 里）；
+2. 显式定义 `$DTS`；
+3. **步骤开头加一个预检** —— 把所有引用的文件一次性验一遍：
+
+```bash
+for f in \
+  target/linux/rtl9617c/config-6.18 \
+  target/linux/rtl9617c/dts/rtk-taurus.dtsi \
+  target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts \
+  ...
+do
+  [ -f "$f" ] || { echo "MISS $f"; MISSING="$MISSING $f"; }
+done
+```
+
+失败时直接点名哪个文件缺失，并提示“本步骤的 working-directory 是 wrt，
+路径里不要再加 wrt/ 前缀”——而不是让你在一堆 make 输出里挖。
+
+### 一个快捷的自检脚本
+
+把 CI 里所有 step 的 `working-directory` 和它用的路径对一遍，
+发现“多余的 wrt/ 前缀”或“缺前缀”就报错。
+每修一个 CI 问题都跑一遍。
+
+---
+
 ## 2. BTF 要显式关掉 `KERNEL_DEBUG_INFO_REDUCED`
 
 ### 现象

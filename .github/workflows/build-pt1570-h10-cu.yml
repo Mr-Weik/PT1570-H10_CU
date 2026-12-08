@@ -301,7 +301,7 @@ jobs:
           #   bank3 bit7 = KEY_LIGHTS_TOGGLE  （关灯）
           #   bank3 bit3 = KEY_WPS_BUTTON     （WPS）
           # ─────────────────────────────────────────────────────────────────
-          DTS="wrt/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          DTS="target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
           [ -f "$DTS" ] || { echo "ERROR: 缺少 $DTS" >&2; exit 1; }
           PAIRS="$(python3 - "$DTS" <<'PYEOF'
           import re
@@ -411,6 +411,43 @@ jobs:
         working-directory: wrt
         run: |
           set -euo pipefail
+
+          # ==============================================================
+          # ★ 先确认所有要引用的文件都在 ★
+          #
+          # 上一版这个步骤失败，是因为路径写成了 "wrt/target/..." ——
+          # 而本步骤已经有 working-directory: wrt，实际找的是
+          # wrt/wrt/target/...，文件当然不存在。
+          #
+          # awk 报的是 "cannot open file ...: No such file or directory"，
+          # 混在一堆 make 输出里很难看出是路径写错了。所以在开头
+          # 一次性把路径全验一遍，失败时直接点名哪个文件找不到。
+          # ==============================================================
+          echo "=== 预检：引用的文件是否存在 ==="
+          MISSING=""
+          for f in \
+            target/linux/rtl9617c/config-6.18 \
+            target/linux/rtl9617c/dts/rtk-taurus.dtsi \
+            target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts \
+            target/linux/rtl9617c/image/Makefile \
+            target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle
+          do
+            if [ -f "$f" ]; then
+              echo "  OK   $f"
+            else
+              echo "  MISS $f"
+              MISSING="$MISSING $f"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "" >&2
+            echo "ERROR: 找不到这些文件：$MISSING" >&2
+            echo "       当前目录：$(pwd)" >&2
+            echo "       ★ 本步骤的 working-directory 是 wrt，路径里不要再加 wrt/ 前缀 ★" >&2
+            exit 1
+          fi
+          echo ""
+
           cp "$GITHUB_WORKSPACE/configs/pt1570-h10-cu-2p5g.config" .config
           # ★ 先检查配置文件本身是不是合法的 kconfig 语法。
           #   make defconfig 的报错是 "missing separator"，看不出是哪一行坏了，
@@ -527,7 +564,7 @@ jobs:
             echo "  OK $p"
           done
           # 内核侧：内建，没有 .ko 包，只能查内核 config
-          KCFG="wrt/target/linux/rtl9617c/config-6.18"
+          KCFG="target/linux/rtl9617c/config-6.18"
           for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
                    CONFIG_USB_UAS CONFIG_USB_LEDS_TRIGGER_USBPORT; do
             grep -q "^${k}=y$" "$KCFG" \
@@ -535,7 +572,19 @@ jobs:
             echo "  OK $k=y（内建）"
           done
           # 控制器必须是 DWC3，且在板级 DTS 里已启用 —— 这两个错了 USB 插上不认。
-          DTSI="wrt/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+          #
+          # ★ 两个文件的职责不同，别混用 ★
+          #
+          #   rtk-taurus.dtsi   —— 公共的超级中断控制器定义，
+          #                       包含 compatible = "snps,dwc3" 那一行。
+          #
+          #   rtl9617c-pt1570-h10-cu.dts —— 板级配置，
+          #                       &usb3 节点在这里（含 status = "okay"）。
+          #
+          # 上一版把两个都指向 rtk-taurus.dtsi 了，而那个文件里
+          # 根本没有 &usb3 节点 —— 插上手机依然不认。
+          DTSI="target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+          DTS="target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
           grep -q 'compatible = "snps,dwc3"' "$DTSI" \
             || { echo "ERROR: DTS 里找不到 DWC3 控制器 —— USB 用不了" >&2; exit 1; }
           # ★ 不能用 `grep -A2 '&usb3 {'` —— 上游的 status = "okay" 在第 4 行，
