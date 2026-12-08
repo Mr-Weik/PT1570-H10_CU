@@ -308,23 +308,14 @@ fi
 # =============================================================================
 step "5/7  覆盖 overlay"
 # =============================================================================
-# overlay 下的路径按源码树根目录镜像。
+# overlay 下的路径相对于固件根目录；安装到 target 的 base-files。
 #
 # 我们放进去的东西：
 #   /etc/apk/keys/daeuniverse.pem   —— honk 的软件源公钥
 #   /etc/apk/repositories.d/daeuniverse.list —— honk 的软件源
 #   /usr/libexec/honk-install.sh     —— 一键装 honk 的脚本
 #   /usr/libexec/usb-adb-helper.sh   —— USB/adb 的检查脚本
-if [ -d "$PROJ/overlay" ]; then
-    ( cd "$PROJ/overlay" && find . -type f -print0 ) | while IFS= read -r -d '' f; do
-        rel="${f#./}"
-        mkdir -p "$WRT/$(dirname "$rel")"
-        cp -a "$PROJ/overlay/$rel" "$WRT/$rel"
-        echo "  overlay: $rel"
-    done
-else
-    echo "  (没有 overlay 目录)"
-fi
+WRT="$WRT" bash "$HERE/overlay.sh" apply || die "overlay 安装失败"
 
 # =============================================================================
 step "6/7  配置"
@@ -613,6 +604,9 @@ step "7/7  编译"
 echo "  make download -j$JOBS"
 make download -j"$JOBS" || make download -j1 V=s || echo "  (download 有告警，继续)"
 
+# 强制刷新 base-files，避免复用旧包时漏掉新增 overlay。
+make package/base-files/clean || die "base-files 清理失败"
+
 echo "  make -j$JOBS"
 make -j"$JOBS" 2>&1 | tee "$PROJ/build/build.log" || {
     # 注意：OpenWrt 真正的原因通常是大写的 "ERROR: unable to select packages:"
@@ -629,6 +623,9 @@ make -j"$JOBS" 2>&1 | tee "$PROJ/build/build.log" || {
 }
 
 # =============================================================================
+step "验证固件内的 overlay 和 adb"
+WRT="$WRT" bash "$HERE/overlay.sh" verify || die "固件内容验证失败"
+
 step "产物"
 # =============================================================================
 OUT="$WRT/bin/targets/rtl9617c/generic"
