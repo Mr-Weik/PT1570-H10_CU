@@ -1,0 +1,23 @@
+# Shell 脚本和补丁必须保持 LF ——
+# CRLF 会让 bash 报 "\r: command not found"，
+# 也会让补丁脚本里的字节锚点全部失配。
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.conf text eol=lf
+*.config text eol=lf
+*.md text eol=lf
+*.pem text eol=lf
+*.list text eol=lf
+LICENSE text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# overlay 里的 shell 脚本会被刷进设备（/usr/libexec/），
+# 同样不能有 CRLF。
+overlay/usr/libexec/*.sh text eol=lf
+
+# 二进制文件，不要做行尾转换
+*.itb binary
+*.apk binary
+*.png binary

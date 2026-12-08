@@ -1,0 +1,803 @@
+# SPDX-License-Identifier: MIT
+#
+# 云编译：Youhua PT1570-H10-CU 2.5G（RTL9617C / 10G-EPON / Wi-Fi 6）
+#
+# 与上游的关系：
+#   本仓库**不含** OpenWrt 源码。编译时从上游拉**最新** master：
+#     https://github.com/crysister/rtl9617c-immortalwrt
+#   然后叠加本仓库 patches/ 下的补丁 + configs/ 里的配置 + overlay/ 里的文件。
+#
+# ★ 每天 0 点（UTC+8）自动构建一次 ★
+#   上游推了新 commit，我们第二天就拿到 —— 不用手动触发。
+#   用 cron: '0 16 * * *'（16:00 UTC = 次日 0:00 UTC+8）
+#
+#   手动触发：Actions -> "Build PT1570-H10-CU Firmware" -> Run workflow
+#
+# 产物（Actions 运行页的 Artifacts，以及 master 分支上自动创建的 Release）：
+#   pt1570-h10-cu-sysupgrade-<时间戳>.itb
+#   pt1570-h10-cu-recovery-<时间戳>.itb
+#   SHA256SUMS
+
+name: Build PT1570-H10-CU Firmware
+
+on:
+  # ★ 每天 0 点（北京时间）自动构建 ★
+  # GitHub Actions 的 cron 用 UTC。北京时间 0:00 = UTC 16:00（前一天）。
+  schedule:
+    - cron: '0 16 * * *'
+
+  workflow_dispatch:
+    inputs:
+      upload_release:
+        description: '发布固件到 GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+      cache_mode:
+        description: '编译缓存模式'
+        required: false
+        default: '使用缓存'
+        type: choice
+        options:
+          - '使用缓存'
+          - '重新编译'
+          - '不使用缓存'
+      upstream_ref:
+        description: '上游分支/tag/commit（留空 = 用 configs/upstream-tracking.conf 里的设置）'
+        required: false
+        default: ''
+        type: string
+
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - 'patches/**'
+      - 'configs/**'
+      - 'scripts/**'
+      - 'overlay/**'
+      - '.github/workflows/build-pt1570-h10-cu.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
+  CCACHE_MAXSIZE: 4G
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  BUILD_CACHE_PREFIX: pt1570-h10-cu
+  UPSTREAM_URL: https://github.com/crysister/rtl9617c-immortalwrt.git
+  FEED_URL: https://github.com/crysister/rtl9617c-packages.git
+
+jobs:
+  build:
+    name: Build PT1570-H10-CU (${{ github.ref_name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      cache_prefix: ${{ steps.cache-meta.outputs.prefix }}
+      cache_key: ${{ steps.cache-meta.outputs.key }}
+      stamp: ${{ steps.collect.outputs.stamp }}
+      tree_sha: ${{ steps.tree.outputs.sha }}
+      feed_sha: ${{ steps.feed.outputs.sha }}
+    env:
+      UPSTREAM_REF: ${{ inputs.upstream_ref || '' }}
+
+    steps:
+      - name: Checkout (this repo)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # ───────────────────────────────────────────────────────────────────
+      # 解析上游 ref
+      #
+      # 日常构建走 configs/upstream-tracking.conf：默认是"跟随上游分支最新"。
+      # 那里可以填 TREE_COMMIT / FEED_COMMIT 来临时锁定（比如上游刚推了个
+      # 坏 commit，想躲几天）。
+      # ───────────────────────────────────────────────────────────────────
+      - name: Resolve upstream refs
+        id: refs
+        run: |
+          set -euo pipefail
+          . configs/upstream-tracking.conf
+          # 这个文件被 source 进 shell，变量值不能带尾随的 \r
+          for v in TREE_REPO TREE_BRANCH TREE_COMMIT FEED_REPO FEED_BRANCH FEED_COMMIT; do
+            eval "val=\${$v:-}"
+            eval "$v=\${val%\$'\\r'}"
+          done
+
+          if [ -n "${UPSTREAM_REF:-}" ]; then
+            echo "手动指定上游: $UPSTREAM_REF"
+            TREE_REF="$UPSTREAM_REF"
+          else
+            TREE_REF="${TREE_COMMIT:-$TREE_BRANCH}"
+          fi
+          FEED_REF="${FEED_COMMIT:-$FEED_BRANCH}"
+
+          {
+            echo "TREE_REPO=$TREE_REPO"
+            echo "TREE_REF=$TREE_REF"
+            echo "FEED_REPO=$FEED_REPO"
+            echo "FEED_REF=$FEED_REF"
+          } >> "$GITHUB_ENV"
+          {
+            echo "tree_ref=$TREE_REF"
+            echo "feed_ref=$FEED_REF"
+          } >> "$GITHUB_OUTPUT"
+          echo "tree: $TREE_REPO @ $TREE_REF"
+          echo "feed: $FEED_REPO @ $FEED_REF"
+
+      - name: Clone upstream
+        id: tree
+        run: |
+          set -euo pipefail
+          git init -q wrt
+          git -C wrt remote add origin "$UPSTREAM_URL"
+          git -C wrt fetch --depth 1 origin "$TREE_REF" \
+            || git -C wrt fetch --tags origin
+          git -C wrt checkout -f "$TREE_REF" \
+            || git -C wrt checkout -f FETCH_HEAD
+          cd wrt
+          git log --oneline -1
+          SHA="$(git rev-parse HEAD)"
+          echo "upstream commit: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Compute build cache key
+        id: cache-meta
+        run: |
+          echo "prefix=${BUILD_CACHE_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "key=${BUILD_CACHE_PREFIX}-${{ github.sha }}-${{ hashFiles('configs/*.config', 'patches/**', 'overlay/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Show runner
+        run: |
+          echo "system: $(uname -a)"
+          echo "CPU: $(nproc) cores"
+          free -h
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/.ghcup /opt/az /usr/share/swift 2>/dev/null || true
+          sudo docker image prune --all --force 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=5 && \
+            sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 \
+              asciidoc autoconf automake autopoint binutils bison build-essential \
+              bzip2 ccache clang cmake cpio curl device-tree-compiler dwarves flex gawk \
+              gettext git g++-multilib gcc-multilib gperf help2man intltool \
+              libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+              libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+              libtool libyaml-dev lld llvm ninja-build p7zip-full pahole patch pkgconf \
+              python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+              qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+              uglifyjs unzip wget xmlto xxd zlib1g-dev zstd && exit 0
+            echo "apt-get attempt ${attempt} failed, retrying..." >&2
+            sleep 5
+          done
+          exit 1
+
+      - name: Install Rust toolchain
+        run: |
+          # rtl9617c-pon-control 用 host cargo 交叉编译 OMCI 静态库
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain stable
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-unknown-linux-musl
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+
+      # ───────────────────────────────────────────────────────────────────
+      # 锁定 feed —— 必须在 feeds update **之前**做。
+      #
+      # 上游 feeds.conf.default 里这个 feed 写的是 ";main"（跟着 main 走）。
+      # prepare_feeds.sh 会：
+      #   1. 用 git ls-remote 解析出 main 当前指向的 sha（不依赖本地状态）
+      #   2. 把 feeds.conf 里那一行换成 "^<sha>"（feeds 官方支持的锁法）
+      #   3. 清掉 submodule 里的脏改动
+      #   4. 把 feed 本体 + submodule 一起钉到那个 sha
+      #
+      # ★ 为什么"跟随"也要锁一次 ★
+      #   一次构建要好几个小时。构建中途 feed 指针变了，编出来的就是
+      #   "半个新、半个旧"的混合体 —— 这种固件出问题时没法复现。
+      #   所以每次构建开始时解析一次，之后整个构建锁死在那个点上。
+      #   下一次构建重新解析，自然就拿到上游最新的了。
+      # ───────────────────────────────────────────────────────────────────
+      - name: Prepare and lock the rtl9617c feed
+        id: feed
+        run: |
+          set -euo pipefail
+          WRT="$GITHUB_WORKSPACE/wrt" \
+          FEED_REF="${FEED_REF:-}" \
+          FEED_REPO="${FEED_REPO:-}" \
+            bash scripts/prepare_feeds.sh
+          SHA="$(git -C wrt/feeds/rtl9617c rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "feed commit: $SHA"
+
+      - name: Update and install feeds
+        working-directory: wrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Verify the feed lock held
+        run: |
+          set -euo pipefail
+          FEED="wrt/feeds/rtl9617c"
+          GOT="$(git -C "$FEED" rev-parse HEAD)"
+          echo "feed commit: $GOT"
+          # submodule 也必须指到锁定 commit 上带的指针。
+          #
+          # git submodule status 的输出格式：
+          #     <前缀><sha> <路径> (<描述>)
+          # 前缀的含义（注意：前缀是**行首那个字符**，不是第一个字段 ——
+          # 因为前缀是空格时，awk 的 $1 就是 sha 了）：
+          #     ' '  = 与父仓库记录的指针一致
+          #     '+'  = 已 checkout 的 commit 与记录的不一致   ← 要抓的就是这种
+          #     '-'  = 还没初始化
+          # 用 awk 的 substr($0,1,1) 取前缀。
+          git -C "$FEED" submodule status --recursive > /tmp/substat.txt
+          cat /tmp/substat.txt
+          BAD="$(awk 'substr($0,1,1) != " " {
+                      printf "  %s (%s -> %s)\n", $2, substr($0,1,1), substr($2,1,7)
+                   }' /tmp/substat.txt)"
+          [ -z "$BAD" ] \
+            || { echo "ERROR: submodule 指针不对：" >&2; echo "$BAD" >&2; exit 1; }
+          echo "OK 所有 submodule 指针都匹配锁定值"
+
+      - name: Apply our patches
+        run: |
+          set -euo pipefail
+          # patches/kernel/*.sh    —— （当前为空；内核侧未证明需要改动）
+          # patches/target/*.sh    —— DTS 按键映射 + lights_toggle 的 USB 灯
+          for p in patches/kernel/*.sh patches/userspace/*.sh patches/target/*.sh; do
+            [ -f "$p" ] || continue
+            echo "--- $p ---"
+            WRT="$GITHUB_WORKSPACE/wrt" bash "$p"
+          done
+
+      - name: Apply overlay
+        run: |
+          set -euo pipefail
+          if [ -d overlay ]; then
+            ( cd overlay && find . -type f -print0 ) | while IFS= read -r -d '' f; do
+              rel="${f#./}"
+              mkdir -p "wrt/$(dirname "$rel")"
+              cp -a "overlay/$rel" "wrt/$rel"
+              echo "overlay: $rel"
+            done
+          fi
+
+      - name: Verify the patches really landed
+        run: |
+          set -euo pipefail
+          # "补丁脚本跑过了但源码没变"已经浪费过一次完整编译。
+          # 这里逐项确认改动确实写进了源码树。
+          #
+          # ─────────────────────────────────────────────────────────────────
+          # 面板按键映射
+          #
+          # 症状：按面板上的灯键，预期所有灯熄灭，实际是 WPS 灯开始闪。
+          # 原因：上游 DTS 把 bank3 bit7（原厂 btn_led，关灯键）映射成了
+          #       KEY_WPS_BUTTON —— 内核按 key code 翻译出 BUTTON=wps，
+          #       于是走了 /etc/rc.button/wps → /etc/rc.wps/* 那条 WPS 链。
+          #
+          # 期望（与原厂 DTB 一致）：
+          #   bank3 bit7 = KEY_LIGHTS_TOGGLE  （关灯）
+          #   bank3 bit3 = KEY_WPS_BUTTON     （WPS）
+          # ─────────────────────────────────────────────────────────────────
+          DTS="wrt/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          [ -f "$DTS" ] || { echo "ERROR: 缺少 $DTS" >&2; exit 1; }
+          PAIRS="$(python3 - "$DTS" <<'PYEOF'
+          import re
+          import sys
+
+          text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+          m = re.search(r"gpio-keys\s*\{(.*?)\n\t\};", text, re.S)
+          if not m:
+              print("NOGPIOKEYS")
+              sys.exit(0)
+          body = m.group(1)
+          pairs = {}
+          for km in re.finditer(r"(\w+)\s*\{(.*?)\n\t\t\};", body, re.S):
+              code = re.search(r"linux,code\s*=\s*<(\w+)>", km.group(2))
+              gpio = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", km.group(2))
+              if code and gpio:
+                  pairs[(gpio.group(1), gpio.group(2))] = code.group(1)
+          print("%s %s" % (pairs.get(("3", "7")) or "?",
+                            pairs.get(("3", "3")) or "?"))
+          PYEOF
+          )"
+          echo "panel keys: $PAIRS"
+          case "$PAIRS" in
+            NOGPIOKEYS)
+              echo "ERROR: DTS 里找不到 gpio-keys 节点" >&2; exit 1 ;;
+            "KEY_LIGHTS_TOGGLE "*)
+              echo "OK: 面板关灯键映射为 KEY_LIGHTS_TOGGLE" ;;
+            *)
+              echo "ERROR: bank3 bit7 的 key code 是 '${PAIRS%% *}'，不是 KEY_LIGHTS_TOGGLE" >&2
+              exit 1 ;;
+          esac
+          case "$PAIRS" in
+            *" KEY_WPS_BUTTON") echo "OK: WPS 键映射为 KEY_WPS_BUTTON" ;;
+            *) echo "NOTE: bank3 bit3 的 key code 是 '${PAIRS##* }'，不是 KEY_WPS_BUTTON" ;;
+          esac
+
+          # ★ DTS 里不能有 "#" 开头的文字注释 ★
+          #
+          # DTS 是先过 cpp（-x assembler-with-cpp）再过 dtc 的，
+          # cpp 眼里 "#" 开头的是**预处理指令**。任何非法的 "# 某某"
+          # 都会让 cpp 报错，整个 DTB 编译失败：
+          #     Error: invalid preprocessing directive #PT1570-H10
+          #
+          # 合法的 "#" 行只有：cpp 指令（#include/#define/...）
+          # 和属性名（#address-cells = <1>; 这种，不是行首注释）。
+          BAD_HASH="$(grep -nE '^[[:space:]]*#[[:space:]]' "$DTS" \
+            | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*#[[:space:]]*(include|define|undef|if|ifdef|ifndef|elif|else|endif|line)[[:space:]]' \
+            | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*#[A-Za-z][A-Za-z0-9_-]*[[:space:]]*=' \
+            || true)"
+          [ -z "$BAD_HASH" ] \
+            || { echo "ERROR: DTS 里有 '#' 开头的注释行，cpp 会报错：" >&2
+                 echo "$BAD_HASH" >&2; exit 1; }
+          echo "OK: DTS 里没有会让 cpp 报错的 '#' 注释行"
+
+          # lights_toggle 的 USB 灯恢复：上游写死了 R10 才有的 LED_USB1，
+          # 这台机器只有 LED_USB0 —— 不修的话按第二次恢复时 USB 灯回不来。
+          LT="wrt/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
+          [ -f "$LT" ] || { echo "ERROR: 缺少 $LT" >&2; exit 1; }
+          if grep -q 'LED_USB0' "$LT"; then
+            echo "OK: lights_toggle 会恢复实际存在的 USB 灯"
+          elif ! grep -q 'LED_USB1' "$LT"; then
+            echo "OK: lights_toggle 已不含写死的 LED_USB1（上游自己改了）"
+          else
+            echo "ERROR: lights_toggle 里写死了 LED_USB1 —— 这台机器只有 LED_USB0" >&2
+            exit 1
+          fi
+
+          # image/Makefile 里的过期包名
+          IMG="wrt/target/linux/rtl9617c/image/Makefile"
+          [ -f "$IMG" ] || { echo "ERROR: 缺少 $IMG" >&2; exit 1; }
+          if grep -q 'mtr-nojson' "$IMG" && grep -qE 'socat conntrack$' "$IMG"; then
+            echo "OK: image/Makefile 包名已修正"
+          elif ! grep -qE '(^|[[:space:]])mtr([[:space:]]|$)' "$IMG" \
+               && ! grep -q 'conntrack-tools' "$IMG"; then
+            echo "OK: image/Makefile 已不含失效包名（上游已改）"
+          else
+            echo "ERROR: image/Makefile 里仍有已失效的包名" >&2
+            grep -nE 'mtr|conntrack' "$IMG" >&2 || true
+            exit 1
+          fi
+
+      - name: Restore build cache
+        id: cache-restore
+        if: (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            wrt/staging_dir/host*
+            wrt/staging_dir/tool*
+          key: ${{ steps.cache-meta.outputs.key }}
+          restore-keys: |
+            ${{ env.BUILD_CACHE_PREFIX }}-
+
+      - name: Prepare restored cache
+        if: (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存' && steps.cache-restore.outputs.cache-matched-key != ''
+        run: |
+          # 刷新 host/tool stamp 时间戳，避免 make 把恢复进来的工具链判定为过期
+          find ./wrt/staging_dir -type d -name "stamp" -not -path "*target*" 2>/dev/null | while read -r DIR; do
+            find "$DIR" -type f -exec touch {} +
+          done
+          mkdir -p ./wrt/tmp
+          echo "1" > ./wrt/tmp/.build
+          echo "restored cache: ${{ steps.cache-restore.outputs.cache-matched-key }}"
+
+      - name: Configure
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          cp "$GITHUB_WORKSPACE/configs/pt1570-h10-cu-2p5g.config" .config
+          # ★ 先检查配置文件本身是不是合法的 kconfig 语法。
+          #   make defconfig 的报错是 "missing separator"，看不出是哪一行坏了，
+          #   而坏掉的行通常是编辑时混进去的行号/工具标记。
+          python3 - "$GITHUB_WORKSPACE/configs/pt1570-h10-cu-2p5g.config" <<'PYEOF'
+          import re
+          import sys
+          path = sys.argv[1]
+          bad = []
+          for i, line in enumerate(open(path, encoding='utf-8').read().split('\n'), 1):
+              s = line.strip()
+              if not s or s.startswith('#'):
+                  continue
+              # kconfig 符号名允许连字符：CONFIG_PACKAGE_luci-app-firewall=y 合法
+              if not re.match(r'^[A-Za-z_][A-Za-z0-9_-]*=', s):
+                  bad.append((i, line))
+          if bad:
+              print('ERROR: 配置文件里有非法行：', file=sys.stderr)
+              for i, l in bad:
+                  print('  line %d: %r' % (i, l), file=sys.stderr)
+              sys.exit(1)
+          print('OK: 配置文件语法合法')
+          PYEOF
+          if [ "${{ github.event.inputs.cache_mode || '使用缓存' }}" != "不使用缓存" ]; then
+            sed -i '/^CONFIG_DEVEL=/d; /^CONFIG_CCACHE=/d' .config
+            printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
+          fi
+          make defconfig
+          echo "=== target / device ==="
+          grep -E '^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE|DEVICE_)' .config | head -20
+          echo "=== key packages ==="
+          grep -E '^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk|adb)' .config | head -20
+
+          # ★ 上游 9e0de77 把 LuCI 应用、主题、中文语言包全部移出了镜像默认包，
+          #   改为"由 .config 决定"。配置文件漏掉任何一个，刷出来的固件就少一块
+          #   界面（PON 菜单消失 / 主题回退）。这里逐项确认它们确实被选中了。
+          echo "=== 用户界面必须存在的包 ==="
+          for p in luci-app-rtl9617c-pon luci-app-rtl9617c-qos-v2 \
+                   luci-app-rtl9617c-pe luci-theme-argon \
+                   uhttpd luci luci-mod-status rtl9617c-pon-control omcproxy; do
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "ERROR: 缺少 CONFIG_PACKAGE_${p}=y —— 刷出来会缺界面" >&2; exit 1; }
+            echo "  OK $p"
+          done
+
+          # ★ 中文翻译：真正起作用的是语言开关，不是那些 i18n 包本身。
+          #
+          #   LuCI 的翻译包在 luci.mk 里是动态生成的：
+          #
+          #     define Package/luci-i18n-$(LUCI_BASENAME)-$(1)
+          #       HIDDEN:=1
+          #       DEFAULT:=LUCI_LANG_$(2)||(ALL&&m)
+          #       DEPENDS:=$(PKG_NAME)
+          #     endef
+          #
+          #   它们是 HIDDEN 的（Kconfig 里没有 prompt，用户不能直接勾选），
+          #   默认值由语言开关 LUCI_LANG_zh_Hans 决定。只在 .config 里写
+          #   CONFIG_PACKAGE_luci-i18n-*-zh-cn=y 是不够的 —— make defconfig
+          #   会按默认值重算这些符号，开关没开就全被重置成 n（界面变英文）。
+          #
+          #   所以这里分两步查：先查语言开关，再查每个翻译包。
+          echo "=== 中文翻译 ==="
+          grep -q '^CONFIG_LUCI_LANG_zh_Hans=y$' .config \
+            || { echo "ERROR: 没打开简体中文 —— .config 里缺少 CONFIG_LUCI_LANG_zh_Hans=y" >&2; exit 1; }
+          echo "  OK CONFIG_LUCI_LANG_zh_Hans=y"
+
+          # Kconfig 对"没选中"的符号有两种写法：
+          #   CONFIG_PACKAGE_xxx=n
+          #   # CONFIG_PACKAGE_xxx is not set
+          # 判断"符号存不存在"时两种都要认。
+          for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn \
+                   luci-i18n-package-manager-zh-cn \
+                   luci-i18n-argon-config-zh-cn; do
+            if ! grep -q "^CONFIG_PACKAGE_${p}=" .config \
+               && ! grep -q "^# CONFIG_PACKAGE_${p} is not set$" .config; then
+              echo "ERROR: feeds 里没有 ${p} —— 检查 luci/feeds 是否装全了" >&2
+              exit 1
+            fi
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "ERROR: ${p} 没被选中 —— 检查 CONFIG_LUCI_LANG_zh_Hans 是否为 y" >&2; exit 1; }
+            echo "  OK $p"
+          done
+
+          # ───────────────────────────────────────────────────────────────────
+          # USB / SFTP / honk 内核前提
+          #
+          # 这几样的共同点：内核侧的部件坏了，运行时再装软件也救不回来。
+          #   * USB 的 kmod 是 .ko，必须和内核 vermagic 一致；
+          #   * SFTP 的 sftp-server helper 必须进镜像；
+          #   * honk 要内核有 BTF —— BTF 是编译期决定的，运行时 apk add honk
+          #     只会得到 "This kernel has no BTF of its own"。
+          echo "=== USB ==="
+          #
+          # ★ 分清内核侧和用户态：
+          #
+          #   1. 内核侧 —— CONFIG_USB_* 全是 =y（内建），编译进内核镜像，
+          #      没有 .ko。这台板子的控制器是 DWC3，xHCI 用不上。
+          #      内核 config 里漏了 =y 就没法在 .config 里补。
+          #
+          #   2. 用户态 / 可选功能 —— 这些是真正的 OpenWrt 包，必须进镜像。
+          #
+          # 所以只检查第 2 类。检查第 1 类会得到假阳性：
+          #   * kmod-usb-xhci-hcd —— HIDDEN:=1，用户选不到；且内建，包是空的。
+          #   * kmod-usb-uas —— 包名不对，这个树里叫 kmod-usb-storage-uas。
+          #   * kmod-usb-audio —— 需要 CONFIG_SND_USB_AUDIO，而 rtl9617c 的
+          #     内核 config 里一个 CONFIG_SND 都没有（音频栈没编）。
+          for p in kmod-usb-core kmod-usb-dwc3 \
+                   kmod-usb-storage kmod-usb-storage-uas kmod-usb-serial \
+                   kmod-usb-net kmod-usb-hid \
+                   kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 \
+                   usbutils adb; do
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "ERROR: USB 相关包 ${p} 没进镜像" >&2; exit 1; }
+            echo "  OK $p"
+          done
+          # 内核侧：内建，没有 .ko 包，只能查内核 config
+          KCFG="wrt/target/linux/rtl9617c/config-6.18"
+          for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
+                   CONFIG_USB_UAS CONFIG_USB_LEDS_TRIGGER_USBPORT; do
+            grep -q "^${k}=y$" "$KCFG" \
+              || { echo "ERROR: 内核 config 里缺 ${k}=y —— USB 驱动是内建的，.config 里补不了" >&2; exit 1; }
+            echo "  OK $k=y（内建）"
+          done
+          # 控制器必须是 DWC3，且在板级 DTS 里已启用 —— 这两个错了 USB 插上不认。
+          DTSI="wrt/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+          grep -q 'compatible = "snps,dwc3"' "$DTSI" \
+            || { echo "ERROR: DTS 里找不到 DWC3 控制器 —— USB 用不了" >&2; exit 1; }
+          # ★ 不能用 `grep -A2 '&usb3 {'` —— 上游的 status = "okay" 在第 4 行，
+          # 上下文行数写死会误报。要抓整个节点块再看。
+          awk '
+            /^&usb3[ \t]*\{/ { inblock = 1 }
+            inblock && /status[ \t]*=[ \t]*"okay"/ { found = 1; inblock = 0 }
+            inblock && /^\};/ { inblock = 0 }
+            END { exit found ? 0 : 1 }
+          ' "$DTS" \
+            || { echo "ERROR: DTS 里 &usb3 节点没有 status = \"okay\" —— USB 口不会工作" >&2; exit 1; }
+          echo "  OK USB 控制器是 DWC3 且 &usb3 已启用"
+
+          echo "=== SFTP ==="
+          grep -q '^CONFIG_PACKAGE_openssh-sftp-server=y$' .config \
+            || { echo "ERROR: 缺少 openssh-sftp-server —— dropbear 带 SFTP 支持但包里没有 sftp-server helper" >&2; exit 1; }
+          echo "  OK openssh-sftp-server"
+
+          echo "=== honk 的内核前提（BTF） ==="
+          # honk 的 Makefile 原话：
+          #   # You need enable KERNEL_DEBUG_INFO_BTF and KERNEL_BPF_EVENTS
+          #
+          # ★★ 为什么光写 CONFIG_KERNEL_DEBUG_INFO_BTF=y 不够 ★★
+          # 上游 config/Config-kernel.in：
+          #   config KERNEL_DEBUG_INFO_BTF
+          #       depends on KERNEL_DEBUG_INFO && !KERNEL_DEBUG_INFO_REDUCED
+          #   config KERNEL_DEBUG_INFO_REDUCED
+          #       default y if !(TARGET_armsr || ... || TARGET_x86_64) || !BUILDBOT
+          # rtl9617c 不在白名单里 → REDUCED 默认 y → BTF 依赖不满足 →
+          # Kconfig 把 BTF 从 .config 里删掉。所以必须显式关掉 REDUCED。
+          grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config \
+            || { echo "ERROR: 没开 BTF —— honk/dae 这类 eBPF 程序无法运行（编译期决定，运行时补不了）
+            ★ 常见原因：CONFIG_KERNEL_DEBUG_INFO_REDUCED 没被关掉。
+              BTF 依赖 'KERNEL_DEBUG_INFO && !KERNEL_DEBUG_INFO_REDUCED'，
+              而 REDUCED 对 rtl9617c 的默认值是 y（不在上游白名单里），
+              Kconfig 会因此把 BTF 丢掉。
+              修法：.config 里加 '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set'" >&2; exit 1; }
+          echo "  OK CONFIG_KERNEL_DEBUG_INFO_BTF=y"
+          # 单独查 REDUCED —— 它才是那个"隐形"的元凶
+          if grep -q '^CONFIG_KERNEL_DEBUG_INFO_REDUCED=y$' .config; then
+            echo "ERROR: CONFIG_KERNEL_DEBUG_INFO_REDUCED=y —— 这个会禁掉 BTF
+            （BTF 依赖 !KERNEL_DEBUG_INFO_REDUCED）。修法：.config 里加
+            '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set' 再重新 make defconfig。" >&2
+            exit 1
+          fi
+          echo "  OK CONFIG_KERNEL_DEBUG_INFO_REDUCED 已关闭（BTF 的前提）"
+          grep -q '^CONFIG_KERNEL_BPF_EVENTS=y$' .config \
+            || { echo "ERROR: 没开 CONFIG_KERNEL_BPF_EVENTS —— honk 的 BPF 程序要挂 kprobe/tracepoint" >&2; exit 1; }
+          echo "  OK CONFIG_KERNEL_BPF_EVENTS=y"
+          # pahole 是生成 BTF 的必需工具，由 CONFIG_DWARVES 触发构建
+          grep -q '^CONFIG_DWARVES=y$' .config \
+            || { echo "ERROR: CONFIG_DWARVES 没开 —— pahole 不会被构建，内核编译时无法生成 BTF" >&2; exit 1; }
+          echo "  OK CONFIG_DWARVES=y（会构建 pahole）"
+
+          for p in kmod-sched-core kmod-sched-bpf kmod-xdp-sockets-diag kmod-veth; do
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "ERROR: honk 需要的内核模块 ${p} 没进镜像（.ko 运行时装不上）" >&2; exit 1; }
+            echo "  OK $p"
+          done
+
+          # honk 需要 libstdc++.so.6 —— 固件里要有，不然运行时 apk add honk
+          # 会报 "Error loading shared library libstdc++.so.6"。
+          grep -q '^CONFIG_PACKAGE_libstdcpp=y$' .config \
+            || { echo "ERROR: 缺少 libstdcpp —— honk-core 是 C++ 程序，动态链接 libstdc++.so.6" >&2; exit 1; }
+          echo "  OK libstdcpp（提供 libstdc++.so.6）"
+
+      - name: Download package sources
+        working-directory: wrt
+        run: make download -j8 || make download -j1 V=s
+
+      - name: Clear ccache for full rebuild
+        if: github.event.inputs.cache_mode == '重新编译'
+        run: |
+          # 保留 host/tool 工具链缓存，只清空目标对象缓存强制重编
+          [ -x wrt/staging_dir/host/bin/ccache ] && wrt/staging_dir/host/bin/ccache -C || true
+
+      - name: Compile firmware
+        working-directory: wrt
+        shell: bash
+        run: |
+          set -o pipefail
+          [ -x staging_dir/host/bin/ccache ] && staging_dir/host/bin/ccache -z || true
+          make -j"$(nproc)" V=s 2>&1 | tee build.log || {
+            {
+              echo "=== extracted error lines ==="
+              grep -nE "ERROR:|Error [0-9]+|error:|\*\*\*|No rule to make target|is missing|No space left|undefined reference|Cannot|failed|unable to select|no such package" \
+                build.log | tail -120 || true
+              echo
+              echo "=== 'unable to select packages' context ==="
+              grep -n -A 12 "unable to select packages" build.log | tail -40 || true
+              echo
+              echo "=== build.log tail 300 ==="
+              tail -300 build.log
+              echo
+              echo "=== bin tree ==="
+              find bin -maxdepth 4 2>/dev/null | head -80 || true
+              echo
+              echo "=== key .config lines ==="
+              grep -E "^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE|DEVICE_)|^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk|adb)" \
+                .config 2>/dev/null | head -40 || true
+            } > ci-diag.txt 2>&1
+            cat ci-diag.txt >&2
+            # 把错误摘要直接写进 step summary —— 公开可见，不用登录 Actions
+            {
+              echo "### 编译失败诊断 (run \${GITHUB_RUN_ID})"
+              echo '```'
+              head -100 ci-diag.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Save build cache
+        if: always() && (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存' && steps.cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            wrt/staging_dir/host*
+            wrt/staging_dir/tool*
+          key: ${{ steps.cache-meta.outputs.key }}
+
+      - name: Show ccache statistics
+        if: always() && (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存'
+        run: |
+          [ -x wrt/staging_dir/host/bin/ccache ] && wrt/staging_dir/host/bin/ccache -s || true
+
+      - name: Collect firmware
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          if [ ! -d wrt/bin/targets/rtl9617c/generic ]; then
+            echo "ERROR: wrt/bin/targets/rtl9617c/generic missing -- image stage produced nothing" >&2
+            find wrt/bin -maxdepth 4 2>/dev/null | head -60 >&2 || true
+            tail -200 wrt/build.log 2>/dev/null >&2 || true
+            exit 1
+          fi
+          shopt -s nullglob
+          find wrt/bin/targets/rtl9617c/generic/ -maxdepth 1 -type f \
+            \( -name '*youhua_pt1570_h10_cu_2p5g*sysupgrade.itb' -o \
+               -name '*youhua_pt1570_h10_cu_2p5g*recovery.itb' -o \
+               -name 'profiles.json' -o -name '*.manifest' \) \
+            -exec cp {} output/ \;
+          STAMP="$(TZ=Asia/Shanghai date +'%y.%m.%d-%H.%M.%S')"
+          cd output
+          for f in *.itb; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *initramfs-recovery*) mv -v "$f" "pt1570-h10-cu-recovery-${STAMP}.itb" ;;
+              *sysupgrade*) mv -v "$f" "pt1570-h10-cu-sysupgrade-${STAMP}.itb" ;;
+            esac
+          done
+          cd ..
+          sha256sum output/* > output/SHA256SUMS
+          echo "stamp=${STAMP}" >> "$GITHUB_OUTPUT"
+          echo "=== firmware artifacts ==="
+          ls -lh output/
+          {
+            echo "### PT1570-H10-CU 2.5G firmware ${STAMP}"
+            echo
+            echo "上游 tree: \`${{ steps.tree.outputs.sha }}\`"
+            echo "上游 feed: \`${{ steps.feed.outputs.sha }}\`"
+            echo
+            echo '```'
+            ls -lh output/
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt1570-h10-cu-${{ steps.collect.outputs.stamp }}
+          path: output/*
+          retention-days: 14
+          if-no-files-found: error
+
+      # ───────────────────────────────────────────────────────────────────
+      # 发布 Release
+      #
+      # 只在 master/main 上发布，而且**不覆盖**已有的 tag ——
+      # 每天构建都产生一个新 tag（tag 里带时间戳），所以不会冲突。
+      # ───────────────────────────────────────────────────────────────────
+      - name: Publish GitHub Release
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && (github.event_name == 'push' || inputs.upload_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.collect.outputs.stamp }}"
+          # ★ notes 里的多行文本必须整体缩进在 run 块里面 ★
+          #   顶格会让 YAML 的块标量在这里结束，后面的行就被当成
+          #   新的 YAML 结构 —— 解析直接失败。
+          NOTES="$(printf '自动构建\n\n上游 tree: %s\n上游 feed: %s\n构建时间: %s (UTC+8)\n' \
+            "${{ steps.tree.outputs.sha }}" \
+            "${{ steps.feed.outputs.sha }}" \
+            "${{ steps.collect.outputs.stamp }}")"
+          gh release create "$TAG" output/* \
+            --title "PT1570-H10-CU 2.5G (${TAG})" \
+            --notes "$NOTES" \
+            --latest
+
+      # 编译失败时把日志发布到 ci-logs 分支，这样任何人（包括没登录的
+      # 人）都能用 raw.githubusercontent.com 直接读到。
+      #
+      # 注意：这里的 git init 必须用默认的 SHA-1 对象格式。
+      # 之前写成 `git init --object-format=sha256`，GitHub 拒绝接收
+      # （"the receiving end does not support this repository's hash
+      # algorithm"），push 必失败。
+      - name: Publish build log on failure
+        if: failure()
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          LOGDIR="$RUNNER_TEMP/ci-logs"
+          rm -rf "$LOGDIR" && mkdir -p "$LOGDIR"
+          printf 'run=%s\nsha=%s\nref=%s\nevent=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_EVENT_NAME" > "$LOGDIR/meta.txt"
+          if [ -f wrt/build.log ]; then cp wrt/build.log "$LOGDIR/"; else
+            echo "no build.log (failure happened before the compile step)" | tee "$LOGDIR/build.log"
+          fi
+          cp wrt/ci-diag.txt "$LOGDIR/" 2>/dev/null || true
+          cp wrt/.config "$LOGDIR/config.txt" 2>/dev/null || true
+          # 把最可能有用的一段错误摘要直接打进 step summary
+          {
+            echo "### 编译失败诊断 (run ${GITHUB_RUN_ID})"
+            echo
+            echo '```'
+            if [ -f "$LOGDIR/build.log" ]; then
+              # 先列所有疑似错误行（带行号），再附日志末尾
+              grep -nE "Error [0-9]+|error:|Error:|fatal error|\*\*\*|No rule to make target|is missing|No space left|undefined reference|collect2:|make\[.*\]: \*\*\*" \
+                "$LOGDIR/build.log" | tail -80 || true
+              echo
+              echo "--- build.log 最后 60 行 ---"
+              tail -60 "$LOGDIR/build.log"
+            elif [ -f "$LOGDIR/ci-diag.txt" ]; then
+              head -120 "$LOGDIR/ci-diag.txt"
+            else
+              echo "(无日志)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 推到 ci-logs 分支（SHA-1，普通 git init）
+          cd "$LOGDIR"
+          git init -q -b ci-logs
+          git add -A
+          git -c user.name="ci" -c user.email="ci@users.noreply.github.com" \
+            commit -qm "ci: build log for run ${GITHUB_RUN_ID}"
+          git push -f \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-logs \
+            && echo "log published: https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ci-logs/build.log" \
+            || echo "WARNING: 未能推送 ci-logs 分支，错误摘要仍在 step summary 里"
+
+      - name: Upload build logs artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/ci-logs/
+          retention-days: 14
+          if-no-files-found: ignore
