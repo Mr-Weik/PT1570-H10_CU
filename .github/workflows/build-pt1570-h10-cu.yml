@@ -277,7 +277,7 @@ jobs:
           #
           # ★ 目标位置很关键 ★
           #
-          # 只有 target/linux/rtl9617c/base-files/ 下的文件会进 rootfs。
+          # 本项目统一通过 target/linux/rtl9617c/base-files/ 安装到 rootfs。
           # 依据 package/base-files/Makefile:
           #
           #     if [ -d $(PLATFORM_DIR)/base-files/. ]; then \
@@ -290,34 +290,8 @@ jobs:
           # 那里不会被打包 —— 编译完全成功，Apply overlay 也显示 success，
           # 但刷进设备后 /usr/libexec/honk-install.sh 根本不存在。
           #
-          # PLATDIR 这个变量在下面每一步都要用，别再写死路径。
-          PLATDIR="wrt/target/linux/rtl9617c/base-files"
-          mkdir -p "$PLATDIR"
-
-          if [ -d overlay ]; then
-            n=0
-            while IFS= read -r -d '' f; do
-              rel="${f#./}"
-              mkdir -p "$PLATDIR/$(dirname "$rel")"
-              cp -a "overlay/$rel" "$PLATDIR/$rel"
-              echo "  overlay: $rel -> $PLATDIR/$rel"
-              n=$((n+1))
-            done < <( cd overlay && find . -type f -print0 )
-            echo "  共应用 $n 个文件"
-          else
-            echo "  (没有 overlay 目录)"
-          fi
-
-          # 自检：overlay 里的每个文件都必须落在 base-files 下
-          if [ -d overlay ]; then
-            while IFS= read -r -d '' f; do
-              rel="${f#./}"
-              [ -f "$PLATDIR/$rel" ] || {
-                echo "ERROR: overlay 文件没有落到位：$rel" >&2
-                exit 1
-              }
-            done < <( cd overlay && find . -type f -print0 )
-          fi
+          # 与本地 build.sh 共用安装脚本，保持路径和检查一致。
+          WRT="$GITHUB_WORKSPACE/wrt" bash scripts/overlay.sh apply
 
       - name: Verify the patches really landed
         run: |
@@ -783,67 +757,7 @@ jobs:
           #
           # 光看"步骤成功"抓不到这类问题，所以这里直接拆开 rootfs 查。
           #
-          ROOTFS_DIR="wrt/bin/targets/rtl9617c/generic"
-          echo "=== 找 rootfs ==="
-          ROOT=""
-          for cand in \
-            "$ROOTFS_DIR/rootfs" \
-            "$ROOTFS_DIR/rootfs.overlay" \
-            "wrt/build_dir/target-aarch64_generic_musl/root-rtl9617c" \
-            "wrt/build_dir/target-aarch64_generic_musl/root-rtl9617c/install" \
-            "wrt/build_dir/target-aarch64_generic_musl/root-rtl9617c/sysupgrade"
-          do
-            if [ -d "$cand" ]; then
-              echo "  候选: $cand"
-              if [ -e "$cand/usr/libexec/honk-install.sh" ]; then
-                ROOT="$cand"
-                break
-              fi
-            fi
-          done
-
-          if [ -z "$ROOT" ]; then
-            echo "" >&2
-            echo "ERROR: 在 rootfs 里找不到 honk-install.sh —— overlay 没进去" >&2
-            echo "       扫一下 build_dir 下的 rootfs 目录：" >&2
-            find wrt/build_dir -maxdepth 4 -type d -name "root*" 2>/dev/null | head -20 >&2
-            echo "       overlay 目录在源码树里的位置：" >&2
-            find wrt -maxdepth 5 -name "honk-install.sh" 2>/dev/null | head -10 >&2
-            exit 1
-          fi
-
-          echo "  rootfs: $ROOT"
-          echo ""
-          echo "=== overlay 文件清单 ==="
-          MISSING=""
-          while IFS= read -r -d '' f; do
-            rel="${f#./}"
-            if [ -f "$ROOT/$rel" ]; then
-              echo "  OK   $rel"
-            else
-              echo "  MISS $rel"
-              MISSING="$MISSING $rel"
-            fi
-          done < <( cd overlay && find . -type f -print0 )
-
-          if [ -n "$MISSING" ]; then
-            echo "" >&2
-            echo "ERROR: 这些 overlay 文件没进固件：$MISSING" >&2
-            exit 1
-          fi
-
-          # 顺便看一眼 apk 的仓库配置在不在
-          echo ""
-          echo "=== dae 源配置 ==="
-          for f in etc/apk/repositories.d/daeuniverse.list etc/apk/keys/daeuniverse.pem; do
-            if [ -f "$ROOT/$f" ]; then
-              echo "  OK   $f"
-            else
-              echo "  MISS $f"
-              MISSING="$MISSING $f"
-            fi
-          done
-          [ -z "$MISSING" ] || { echo "ERROR: 缺 $MISSING" >&2; exit 1; }
+          WRT="$GITHUB_WORKSPACE/wrt" bash scripts/overlay.sh verify
 
       - name: Collect firmware
         id: collect
