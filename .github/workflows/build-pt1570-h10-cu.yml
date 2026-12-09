@@ -9,7 +9,9 @@
 #
 # ★ 每天 0 点（UTC+8）自动构建一次 ★
 #   上游推了新 commit，我们第二天就拿到 —— 不用手动触发。
-#   用 cron: '0 16 * * *'（16:00 UTC = 次日 0:00 UTC+8）
+#   用 cron: '8 16 * * *'（16:08 UTC = 次日 0:08 UTC+8）
+#   注意：刻意错开整点 8 分钟 —— GitHub Actions 整点是调度高峰，
+#   官方明确说明整点的 scheduled run 会被延迟甚至丢弃。
 #
 #   手动触发：Actions -> "Build PT1570-H10-CU Firmware" -> Run workflow
 #
@@ -22,9 +24,10 @@ name: Build PT1570-H10-CU Firmware
 
 on:
   # ★ 每天 0 点（北京时间）自动构建 ★
-  # GitHub Actions 的 cron 用 UTC。北京时间 0:00 = UTC 16:00（前一天）。
+  # GitHub Actions 的 cron 用 UTC。北京时间 0:08 = UTC 16:08（前一天）。
+  # 错开整点 8 分钟，避开 GitHub 调度高峰，防止被延迟/丢弃。
   schedule:
-    - cron: '0 16 * * *'
+    - cron: '8 16 * * *'
 
   workflow_dispatch:
     inputs:
