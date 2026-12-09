@@ -107,6 +107,16 @@ if b"LED_USB1" not in data:
           "这个补丁不再需要")
     sys.exit(0)
 
+# 上游（2026-12 起）自己修好了这个 bug，而且更完善：关灯时用 usb_leds
+# 记录当时真正亮着的 usbport 灯，开灯时按记录恢复（无记录则遍历
+# LED_USB0/LED_USB1）。这已经覆盖本补丁的意图，安静退休即可。
+# 注意新写法里仍会出现 LED_USB1（在 for uled in ... 里），所以不能只靠
+# 上面那条"没有 LED_USB1"来判断。
+if b"usb_leds" in data:
+    print("  retired: 上游 lights_toggle 已用 usb_leds 通用恢复逻辑，"
+          "这个补丁不再需要")
+    sys.exit(0)
+
 print("ERROR: lights_toggle 里的写法变了，认不出来 —— 需要人工确认",
       file=sys.stderr)
 sys.exit(1)
