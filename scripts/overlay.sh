@@ -30,13 +30,19 @@ case "${1:-}" in
         DUMPIMAGE="$WRT/staging_dir/host/bin/dumpimage"
         UNSQUASHFS="$WRT/staging_dir/host/bin/unsquashfs4"
         if [ ! -x "$DUMPIMAGE" ]; then
-            # OpenWrt builds dumpimage with mkimage but does not stage it.
-            tools=("$WRT"/build_dir/host/u-boot*/tools/dumpimage)
+            # OpenWrt builds dumpimage under build_dir/target-*/u-boot-*/tools,
+            # not build_dir/host/u-boot*/tools, and does not stage it into
+            # staging_dir/host/bin. Search both locations and PATH.
+            tools=(
+                "$WRT"/build_dir/target-*/u-boot*/tools/dumpimage
+                "$WRT"/build_dir/host/u-boot*/tools/dumpimage
+            )
             DUMPIMAGE="${tools[0]:-}"
         fi
         [ -x "$DUMPIMAGE" ] || DUMPIMAGE="$(command -v dumpimage || true)"
-        [ -x "$UNSQUASHFS" ] || UNSQUASHFS="$(command -v unsquashfs || true)"
-        [ -n "$DUMPIMAGE" ] && [ -n "$UNSQUASHFS" ] || fail "Need dumpimage and unsquashfs"
+        [ -x "$UNSQUASHFS" ] || UNSQUASHFS="$(command -v unsquashfs4 || command -v unsquashfs || true)"
+        [ -n "$DUMPIMAGE" ] || fail "Need dumpimage (checked staging_dir/host/bin, build_dir/*/u-boot*/tools, PATH)"
+        [ -n "$UNSQUASHFS" ] || fail "Need unsquashfs (install squashfs-tools)"
         TMP="$(mktemp -d)"
         trap 'rm -rf "$TMP"' EXIT
         "$DUMPIMAGE" -l "${images[0]}" > "$TMP/fit.txt"
