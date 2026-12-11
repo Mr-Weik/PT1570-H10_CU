@@ -236,18 +236,42 @@ else:
     print("  NOTE: bank3 bit3 的上游写法没找到（可能上游已改）", file=sys.stderr)
 
 if not changed:
-    # 看看上游是不是已经自己改对了 —— 是就安静退休，不是就报错。
-    has_lights = b"KEY_LIGHTS_TOGGLE" in data
-    has_wps = b"KEY_WPS_BUTTON" in data
-    if has_lights and has_wps:
+    # 上游已经不按老写法了。别再用"文件里有没有某个字符串"来猜 ——
+    # 那正是 005 补丁踩过的坑（上游改对了但字符串还在/不见了，照样误报）。
+    # 这里直接解析 gpio-keys 节点，按 GPIO 引脚读出真正的 key code。
+    #
+    # 2026-12 上游把整个 gpio-keys 重写成：
+    #   bank3 bit7 -> led  / KEY_LIGHTS_TOGGLE   <- 核心诉求（灯键别再误触 WPS）已达成
+    #   bank3 bit3 -> wifi / KEY_RFKILL          <- 不再是死键 KEY_WLAN
+    # KEY_RFKILL 由 base-files 的 /etc/rc.button/rfkill 处理，是有效键，
+    # 且更贴合原厂 btn_wifi（WiFi 开关）的语义，不必强行改成 KEY_WPS_BUTTON。
+    #
+    # 退休条件：bit7 == KEY_LIGHTS_TOGGLE，且 bit3 解析得到、不是死键 KEY_WLAN。
+    # 这样既放过上游这次的正确写法，又保留"上游真把键弄错时报错"的能力。
+    text = data.decode("utf-8", errors="replace")
+    gm = re.search(r"gpio-keys\s*\{(.*?)\n\t\};", text, re.S)
+    pins = {}
+    if gm:
+        for km in re.finditer(r"(\w+)\s*\{(.*?)\n\t\t\};", gm.group(1), re.S):
+            code = re.search(r"linux,code\s*=\s*<(\w+)>", km.group(2))
+            gpio = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", km.group(2))
+            if code and gpio:
+                pins[(gpio.group(1), gpio.group(2))] = code.group(1)
+    k7 = pins.get(("3", "7"))
+    k3 = pins.get(("3", "3"))
+
+    if k7 == "KEY_LIGHTS_TOGGLE" and k3 and k3 != "KEY_WLAN":
         # 退休也要过 cpp 检查 —— 万一上游自己加了 '#' 注释
         check_cpp_safe(data)
-        print("  retired: 上游已经把按键映射改成原厂的样子了，"
-              "这个补丁不再需要")
+        print("  retired: 上游已把 bank3 bit7 映射为 KEY_LIGHTS_TOGGLE、"
+              "bank3 bit3 映射为 %s（不再是死键 KEY_WLAN），"
+              "按键映射已是原厂语义，这个补丁不再需要" % k3)
         sys.exit(0)
+
     print("ERROR: 认不出这个 DTS 的按键写法，需要人工确认 —— "
-          "期望 bank3 bit7 = KEY_LIGHTS_TOGGLE、bank3 bit3 = KEY_WPS_BUTTON",
-          file=sys.stderr)
+          "解析到 bank3 bit7=%s, bank3 bit3=%s；"
+          "期望 bit7=KEY_LIGHTS_TOGGLE、bit3 为有效键(非 KEY_WLAN)"
+          % (k7, k3), file=sys.stderr)
     sys.exit(1)
 
 # 留个标记，方便下次升级上游时看出动过什么。
