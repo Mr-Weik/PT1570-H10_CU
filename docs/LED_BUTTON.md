@@ -55,18 +55,23 @@ wifi { label = "wifi"; linux,code = <KEY_RFKILL>;        gpios = <&gpio_bank3 3 
 加上本 target 自己的 `lights_toggle`/`reset`/`rfkill`）——
 所以 bank3 bit3 那个键按下去什么都不会发生，是个死键。
 
-## 我们的修法
+## 上游现在的写法（2026-12 a3da175 起）
 
-`patches/target/004-fix-led-button-keymap.sh` 把两个键对调成原厂的样子：
+上游已经把两个键改成原厂语义，我们不再打补丁：
 
 ```
 led  { label = "led";  linux,code = <KEY_LIGHTS_TOGGLE>; gpios = <&gpio_bank3 7 ...>; }
-wifi { label = "wifi"; linux,code = <KEY_WPS_BUTTON>;    gpios = <&gpio_bank3 3 ...>; }
+wifi { label = "wifi"; linux,code = <KEY_RFKILL>;        gpios = <&gpio_bank3 3 ...>; }
 ```
 
-改完按灯键 → 全灭；按另一个键 → WPS PBC + WPS 灯闪（和原厂一致）。
+按灯键 → 全灭；按另一个键 → 走 `/etc/rc.button/rfkill`（WiFi 开关，
+和原厂 `btn_wifi` 的语义一致）。
 
-这个补丁**能自我退休**：上游哪天自己改对了，补丁会安静退出。
+CI 的 `Verify upstream board defaults` 会断言这两条映射没被改回去。
+
+注意节点位置：这两个键现在写在公共的 `rtl9617c-pt1570-h10.dtsi` 里
+（`pt1570_keys: gpio-keys`），板级 `rtl9617c-pt1570-h10-cu.dts` 只做
+`&pt1570_keys { ... }` 覆盖 —— 所以别再假设板级文件里有 `gpio-keys {`。
 
 ## 关灯后 USB 灯回不来
 
@@ -92,16 +97,16 @@ rtl9617c-pt1570-r10-4ge.dts: ... LED_USB0 LED_USB1
 - USB 灯的 trigger 仍然是关灯时写进去的 `"none"`
 - → USB 灯再也回不来了，只能重启
 
-`patches/target/005-fix-lights-toggle-usb-led.sh` 把它改成遍历所有存在的 usbport 灯：
+上游 2026-12 已经自己改好了，而且是"记录 + 恢复"，比单纯遍历更完整：
 
-```sh
-for usb_led in LED_USB0 LED_USB1; do
-    [ -w "/sys/class/leds/$usb_led/trigger" ] || continue
-    printf 'usbport\n' > "/sys/class/leds/$usb_led/trigger" 2>/dev/null || true
-done
-```
+- 关灯时把当时亮着 usbport 的灯记到状态文件
+- 开灯时按记录逐个恢复；没有记录就遍历 `LED_USB0` / `LED_USB1`
 
-两种板子都覆盖，R10 上也不受影响。
+另外 a3da175 还给 CU 板补了 `LED_USB1`（`gpio_bank0 6`，trigger-sources
+指向 `usb_port2`），所以这台机器现在两个 USB 灯都在。
+
+CI 的 `Verify upstream board defaults` 会断言 `lights_toggle` 仍然覆盖
+`LED_USB0`，不再打补丁。
 
 ## 自己验证
 
@@ -121,11 +126,11 @@ for k in /sys/firmware/devicetree/base/gpio-keys/*/; do
 done
 ```
 
-期望：
+期望（`od` 出来的是数字，对照 `input-event-codes.h` 里的名字看）：
 
 ```
-led  code=225 gpios=33554439     # 225 = KEY_LIGHTS_TOGGLE, gpio_bank3 7
-wifi code=240 gpios=33554435     # 240 = KEY_WPS_BUTTON,    gpio_bank3 3
+led  gpios=33554439    # gpio_bank3 7  -> linux,code = KEY_LIGHTS_TOGGLE
+wifi gpios=33554435    # gpio_bank3 3  -> linux,code = KEY_RFKILL
 ```
 
 （`gpio_bank3` 的基址是 `0x02000000` = 33554432，
@@ -135,7 +140,7 @@ wifi code=240 gpios=33554435     # 240 = KEY_WPS_BUTTON,    gpio_bank3 3
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| 按灯键 WPS 灯闪 | DTS 按键映射没改 | 检查 `patches/target/004-*` 有没有跑 |
+| 按灯键 WPS 灯闪 | 上游 DTS 又被改回去了 | 看 CI 的 `Verify upstream board defaults` 有没有报错 |
 | 按灯键没反应 | 内核没上 gpio-button-hotplug | `apk add kmod-gpio-button-hotplug` |
-| 关灯后再按一次，USB 灯不回来 | `lights_toggle` 里写死了 `LED_USB1` | 检查 `patches/target/005-*` |
+| 关灯后再按一次，USB 灯不回来 | 上游 `lights_toggle` 又写死了不存在的灯 | 看 CI 的 `Verify upstream board defaults` |
 | 按 WPS 键没反应 | `rc.button/wps` 那条链缺东西 | `ls /etc/rc.wps/` |

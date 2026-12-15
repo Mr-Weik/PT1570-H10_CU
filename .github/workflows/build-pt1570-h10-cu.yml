@@ -56,7 +56,6 @@ on:
       - master
       - main
     paths:
-      - 'patches/**'
       - 'configs/**'
       - 'scripts/**'
       - 'overlay/**'
@@ -263,17 +262,6 @@ jobs:
             || { echo "ERROR: submodule 指针不对：" >&2; echo "$BAD" >&2; exit 1; }
           echo "OK 所有 submodule 指针都匹配锁定值"
 
-      - name: Apply our patches
-        run: |
-          set -euo pipefail
-          # patches/kernel/*.sh    —— （当前为空；内核侧未证明需要改动）
-          # patches/target/*.sh    —— DTS 按键映射 + lights_toggle 的 USB 灯
-          for p in patches/kernel/*.sh patches/userspace/*.sh patches/target/*.sh; do
-            [ -f "$p" ] || continue
-            echo "--- $p ---"
-            WRT="$GITHUB_WORKSPACE/wrt" bash "$p"
-          done
-
       - name: Apply overlay
         run: |
           set -euo pipefail
@@ -296,11 +284,13 @@ jobs:
           # 与本地 build.sh 共用安装脚本，保持路径和检查一致。
           WRT="$GITHUB_WORKSPACE/wrt" bash scripts/overlay.sh apply
 
-      - name: Verify the patches really landed
+      - name: Verify upstream board defaults
         run: |
           set -euo pipefail
-          # "补丁脚本跑过了但源码没变"已经浪费过一次完整编译。
-          # 这里逐项确认改动确实写进了源码树。
+          # patches/ 目录已经清空（上游 2026-12 把这三处全修完了）。
+          # 这一段现在的作用是**绊线**，不是打补丁：断言上游没把下面这几处
+          # 改回去。改回去了就直接报错，别等到刷机后才发现按键不对。
+          # 逐项确认上游的现状仍然是我们期望的那份。
           #
           # ─────────────────────────────────────────────────────────────────
           # 面板按键映射

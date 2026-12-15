@@ -13,8 +13,9 @@ Youhua **PT1570-H10-CU**（2.5G / 10G-EPON / Wi-Fi 6）专用固件。
 本仓库**不含** OpenWrt 源码。它做三件事：
 
 1. **每天 0 点自动拉取上游最新代码并构建**（GitHub Actions cron）
-2. **把我们的 DTS 改动打进去**（面板按键映射、关灯键）
-3. **把我们的配置打进去**（Argon 主题、LAN 地址 `10.0.0.1`、USB、SFTP、BTF）
+2. **把我们的配置打进去**（Argon 主题、LAN 地址 `10.0.0.1`、USB、SFTP、BTF）
+3. **只看不动**：面板按键映射、`lights_toggle` 的 USB 灯、`image/Makefile` 包名，
+   上游 2026-12 已全部自己修好 —— 我们不再打补丁，只在 CI 里断言没被改回去
 
 我们**不管**上游什么时候修什么 —— 上游推了新 commit，第二天我们的固件里就有了。
 
@@ -22,8 +23,8 @@ Youhua **PT1570-H10-CU**（2.5G / 10G-EPON / Wi-Fi 6）专用固件。
 
 | 项目 | 在哪 | 说明 |
 |---|---|---|
-| 面板按键映射 | `patches/target/004-*` | 关灯键 = `KEY_LIGHTS_TOGGLE`，WPS 键 = `KEY_WPS_BUTTON` |
-| 关灯后 USB 灯能恢复 | `patches/target/005-*` | 上游写死了 `LED_USB1`（R10 才有），本机是 `LED_USB0` |
+| 面板按键映射（上游已修） | CI step `Verify upstream board defaults` | 断言关灯键仍是 `KEY_LIGHTS_TOGGLE`、bit3 仍是有效键，不再打补丁 |
+| 关灯后 USB 灯能恢复（上游已修） | 同上 | 断言 `lights_toggle` 仍覆盖 `LED_USB0`，不再打补丁 |
 | LAN 地址 `10.0.0.1` | `configs/pt1570-h10-cu-2p5g.config` | |
 | Argon 主题 + 简体中文 | `configs/pt1570-h10-cu-2p5g.config` | |
 | USB 全套 + adb | `configs/pt1570-h10-cu-2p5g.config` | |
@@ -41,10 +42,6 @@ Youhua **PT1570-H10-CU**（2.5G / 10G-EPON / Wi-Fi 6）专用固件。
 configs/
   pt1570-h10-cu-2p5g.config   ← 固件配置种子（所有选中的包都在这）
   upstream-tracking.conf       ← 上游跟踪设置（分支 / 可选锁定）
-patches/
-  target/003-fix-device-package-names.sh   ← 修上游过期包名（能自我退休）
-  target/004-fix-led-button-keymap.sh      ← 面板按键映射（核心）
-  target/005-fix-lights-toggle-usb-led.sh  ← 关灯后 USB 灯恢复
 scripts/
   build.sh          ← 本地构建
   prepare_feeds.sh  ← feed 锁定（每次构建内自洽）
