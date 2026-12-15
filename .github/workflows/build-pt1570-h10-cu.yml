@@ -332,21 +332,36 @@ jobs:
           PY="$(command -v python3 || command -v python)"
           [ -n "$PY" ] || { echo "ERROR: 找不到 python3 / python" >&2; exit 1; }
           PAIRS="$("$PY" - "$DTS" <<'PYEOF'
+          import os
           import re
           import sys
 
           text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
-          m = re.search(r"gpio-keys\s*\{(.*?)\n\t\};", text, re.S)
-          if not m:
+
+          # ★ 按键不再挂在字面量 "gpio-keys {" 下面了 ★
+          # 上游 a3da175 把它拆成两层：.dtsi 里 pt1570_keys: gpio-keys，
+          # 板级文件用 &pt1570_keys { ... } 覆盖。原来的正则按父节点名找，
+          # 在板级文件里拿不到任何东西 —— 这里改成扫所有叶子节点块，
+          # 并跟一遍 #include 的 .dtsi（板级文件最后扫，覆盖默认值）。
+          def leaf_pins(buf, into):
+              for mm in re.finditer(r"[A-Za-z0-9_\-@.]+\s*\{([^{}]*)\}", buf):
+                  body = mm.group(1)
+                  c = re.search(r"linux,code\s*=\s*<(\w+)>", body)
+                  g = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", body)
+                  if c and g:
+                      into[(g.group(1), g.group(2))] = c.group(1)
+              return into
+
+          pairs = {}
+          here = os.path.dirname(os.path.abspath(sys.argv[1]))
+          for inc in re.findall(r'^\s*#include\s+"([^"]+)"', text, re.M):
+              ip = os.path.join(here, inc)
+              if os.path.isfile(ip):
+                  leaf_pins(open(ip, encoding="utf-8", errors="ignore").read(), pairs)
+          leaf_pins(text, pairs)
+          if not pairs:
               print("NOGPIOKEYS")
               sys.exit(0)
-          body = m.group(1)
-          pairs = {}
-          for km in re.finditer(r"(\w+)\s*\{(.*?)\n\t\t\};", body, re.S):
-              code = re.search(r"linux,code\s*=\s*<(\w+)>", km.group(2))
-              gpio = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", km.group(2))
-              if code and gpio:
-                  pairs[(gpio.group(1), gpio.group(2))] = code.group(1)
           print("%s %s" % (pairs.get(("3", "7")) or "?",
                             pairs.get(("3", "3")) or "?"))
           PYEOF

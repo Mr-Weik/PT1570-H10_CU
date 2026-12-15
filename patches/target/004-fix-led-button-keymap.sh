@@ -248,15 +248,35 @@ if not changed:
     #
     # 退休条件：bit7 == KEY_LIGHTS_TOGGLE，且 bit3 解析得到、不是死键 KEY_WLAN。
     # 这样既放过上游这次的正确写法，又保留"上游真把键弄错时报错"的能力。
+    # ★ 别再假设按键挂在字面量 "gpio-keys {" 节点下面 ★
+    #
+    # 2026-12 上游 a3da175 把这块重构成两层：
+    #
+    #   rtl9617c-pt1570-h10.dtsi    pt1570_keys: gpio-keys { reset {...}; };
+    #   rtl9617c-pt1570-h10-cu.dts  &pt1570_keys { led {...}; wifi {...}; };
+    #
+    # 板级文件里已经没有 "gpio-keys {" 这个串了 —— 老解析器在这里拿到空
+    # 字典，报 "bank3 bit7=None"，把整个云编译干掉（CI run 49345636743）。
+    #
+    # 改成：不管父节点叫什么，扫所有**叶子节点块**（体内不含花括号），
+    # 只要块里有 gpios = <&gpio_bank3 N> 和 linux,code，就按引脚记下来。
+    # 先读 #include 的 .dtsi，再用板级文件覆盖 —— 板级才是最终生效的映射。
+    def leaf_pins(buf, into):
+        for m in re.finditer(r"[A-Za-z0-9_\-@.]+\s*\{([^{}]*)\}", buf):
+            body = m.group(1)
+            c = re.search(r"linux,code\s*=\s*<(\w+)>", body)
+            g = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", body)
+            if c and g:
+                into[(g.group(1), g.group(2))] = c.group(1)
+        return into
+
     text = data.decode("utf-8", errors="replace")
-    gm = re.search(r"gpio-keys\s*\{(.*?)\n\t\};", text, re.S)
     pins = {}
-    if gm:
-        for km in re.finditer(r"(\w+)\s*\{(.*?)\n\t\t\};", gm.group(1), re.S):
-            code = re.search(r"linux,code\s*=\s*<(\w+)>", km.group(2))
-            gpio = re.search(r"gpios\s*=\s*<&gpio_bank(\d+)\s+(\d+)", km.group(2))
-            if code and gpio:
-                pins[(gpio.group(1), gpio.group(2))] = code.group(1)
+    for inc in re.findall(r'^\s*#include\s+"([^"]+)"', text, re.M):
+        inc_path = p.parent / inc
+        if inc_path.is_file():
+            leaf_pins(inc_path.read_text(encoding="utf-8", errors="replace"), pins)
+    leaf_pins(text, pins)
     k7 = pins.get(("3", "7"))
     k3 = pins.get(("3", "3"))
 
