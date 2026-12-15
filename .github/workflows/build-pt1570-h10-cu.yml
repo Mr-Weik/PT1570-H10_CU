@@ -637,15 +637,33 @@ jobs:
           DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
           grep -q 'compatible = "snps,dwc3"' "$DTSI" \
             || { echo "ERROR: DTS 里找不到 DWC3 控制器 —— USB 用不了" >&2; exit 1; }
-          # ★ 不能用 `grep -A2 '&usb3 {'` —— 上游的 status = "okay" 在第 4 行，
-          # 上下文行数写死会误报。要抓整个节点块再看。
-          awk '
-            /^&usb3[ \t]*\{/ { inblock = 1 }
-            inblock && /status[ \t]*=[ \t]*"okay"/ { found = 1; inblock = 0 }
-            inblock && /^\};/ { inblock = 0 }
-            END { exit found ? 0 : 1 }
-          ' "$DTS" \
-            || { echo "ERROR: DTS 里 &usb3 节点没有 status = \"okay\" —— USB 口不会工作" >&2; exit 1; }
+          # ★ status = "okay" 不一定在板级文件里 ★
+          #
+          # 上游把板级拆成了两层：公共的 rtl9617c-pt1570-h10.dtsi 里
+          # &usb3 { status = "okay"; } 已经把 USB 打开了，板级 cu.dts
+          # 只是往 &usb3 里加了个 port@2。只查板级文件会误报
+          # "USB 口不会工作"（run 49444639394 就是这么挂的）。
+          #
+          # 所以按 #include 链逐个查：板级文件 + 它 include 的 .dtsi，
+          # 任意一层里 &usb3 有 status = "okay" 就算启用。
+          #
+          # 仍然不能用 `grep -A2 '&usb3 {'` —— status 在块里第几行不固定。
+          usb3_ok() {
+            awk '
+              /^&usb3[ \t]*\{/ { inblock = 1 }
+              inblock && /status[ \t]*=[ \t]*"okay"/ { found = 1; inblock = 0 }
+              inblock && /^\};/ { inblock = 0 }
+              END { exit found ? 0 : 1 }
+            ' "$1"
+          }
+          USB_OK=0
+          usb3_ok "$DTS" && USB_OK=1
+          while IFS= read -r INC; do
+            [ -n "$INC" ] || continue
+            usb3_ok "$(dirname "$DTS")/$INC" && USB_OK=1
+          done < <(grep -oE '#include[[:space:]]+"[^"]+"' "$DTS" | sed -E 's/.*"([^"]+)"/\1/')
+          [ "$USB_OK" = 1 ] \
+            || { echo "ERROR: &usb3 在板级文件和它 include 的 .dtsi 里都没有 status = \"okay\" —— USB 口不会工作" >&2; exit 1; }
           echo "  OK USB 控制器是 DWC3 且 &usb3 已启用"
 
           echo "=== SFTP ==="
