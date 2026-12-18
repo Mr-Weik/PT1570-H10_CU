@@ -237,6 +237,38 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      # ───────────────────────────────────────────────────────────────────
+      # rust 的 CI LLVM —— 上游 pin 落后于上游自己的修复
+      #
+      # 失败现场（run 50257144778，第 20 步 Compile firmware）：
+      #   feeds/packages/lang/rust 里是 --set=llvm.download-ci-llvm=true，
+      #   rust 1.96.1 编 host 工具链时去 ci-artifacts.rust-lang.org 拉
+      #   预编译 LLVM：
+      #     .../rustc-builds/31fca3ad…/rust-dev-1.96.1-x86_64-unknown-linux-gnu.tar.xz
+      #   → 404。rust 自己的提示是 "Old builds get deleted after a certain time"
+      #   —— ci 产物有保留期，1.96.1 的早就被清了。
+      #
+      # immortalwrt/packages 的 master 已经把这一行改成 false（同一个 404
+      # 的修法，见 "rust: set llvm.download-ci-llvm=false"），但我们跟的上游树
+      # feeds.conf.default 把 packages pin 在 7a34fbb，那份还是 true。
+      #
+      # 所以这里就地改一行 true -> false：rust 改成从源码编 LLVM，
+      # 冷编译多 1~2 小时，但不会再 404。
+      # 上游 pin 追上来之后 grep 匹配不到，这段自动失效，不用回来删。
+      # ───────────────────────────────────────────────────────────────────
+      - name: Fix rust LLVM download (upstream feed pin is stale)
+        run: |
+          set -euo pipefail
+          F="wrt/feeds/packages/lang/rust/Makefile"
+          [ -f "$F" ] || { echo "ERROR: 找不到 $F —— feeds 没装好？" >&2; exit 1; }
+          if grep -q 'llvm\.download-ci-llvm=true' "$F"; then
+            sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/' "$F"
+            echo "已改：download-ci-llvm=false（上游 pin 还没跟上，这里先顶上）"
+          else
+            echo "OK：上游这份已经不是 true，不用动"
+          fi
+          grep -n 'download-ci-llvm' "$F"
+
       - name: Verify the feed lock held
         run: |
           set -euo pipefail

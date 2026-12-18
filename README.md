@@ -99,6 +99,20 @@ source "$HOME/.cargo/env"
 rustup target add aarch64-unknown-linux-musl
 ```
 
+> ⚠ 本地第一次编之前先改一行：OpenWrt 自己的 host rust 会去
+> `ci-artifacts.rust-lang.org` 拉预编译 LLVM，rust 1.96.1 那批产物已经过了
+> 保留期（404，`ERROR: failed to download llvm from ci`）。改成从源码编：
+>
+> ```sh
+> sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/' \
+>     build/wrt/feeds/packages/lang/rust/Makefile
+> ```
+>
+> 代价是 LLVM 从源码编，多 1~2 小时。上游 `immortalwrt/packages` 的 master
+> 已经改成 `false` 了，等上游树更新 `feeds.conf.default` 里那条 pin 之后
+> 这句 sed 就匹配不到东西，可以删掉。CI 里这段在
+> `Fix rust LLVM download` 步骤，逻辑相同。
+
 产物在 `build/wrt/bin/targets/rtl9617c/generic/`。
 
 ### 临时锁定上游
