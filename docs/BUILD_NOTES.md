@@ -76,7 +76,7 @@ LINECOMMENT "//".*\n
 CI 的 **Configure** 步骤失败（前面 15 个步骤全过）：
 
 ```
-awk: fatal: cannot open file `wrt/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts'
+awk: fatal: cannot open file `wrt/target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts'
       for reading: No such file or directory
 ```
 
@@ -92,8 +92,8 @@ awk: fatal: cannot open file `wrt/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-
 但脚本里的路径又带了 `wrt/` 前缀：
 
 ```bash
-KCFG="wrt/target/linux/rtl9617c/config-6.18"
-DTSI="wrt/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+KCFG="wrt/target/linux/taurus/config-6.18"
+DTSI="wrt/target/linux/taurus/dts/rtk-taurus.dtsi"
 ```
 
 实际就在找 `wrt/wrt/target/...` —— 自然找不到。
@@ -120,9 +120,9 @@ DTSI="wrt/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
 
 ```bash
 for f in \
-  target/linux/rtl9617c/config-6.18 \
-  target/linux/rtl9617c/dts/rtk-taurus.dtsi \
-  target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts \
+  target/linux/taurus/config-6.18 \
+  target/linux/taurus/dts/rtk-taurus.dtsi \
+  target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts \
   ...
 do
   [ -f "$f" ] || { echo "MISS $f"; MISSING="$MISSING $f"; }
@@ -297,7 +297,7 @@ CONFIG_LUCI_LANG_zh_Hans=y
 
 ### `kmod-usb-audio` 为什么编不出来
 
-* `target/linux/rtl9617c/config-6.18` 里一个 `CONFIG_SND` 都没有 —— 整个音频栈没编；
+* `target/linux/taurus/config-6.18` 里一个 `CONFIG_SND` 都没有 —— 整个音频栈没编；
 * `generic/config-6.18` 里也是 `# CONFIG_SND_USB_AUDIO is not set`；
 * 而且 `kmod-usb-audio` 依赖 `AddDepends/sound` → `+kmod-sound-core`，
   那个包在 `rtl9617c` 上不存在。
@@ -306,7 +306,7 @@ CONFIG_LUCI_LANG_zh_Hans=y
 
 ### 检查要分两层
 
-1. **内核侧**（内建，无 `.ko`）→ 查 `target/linux/rtl9617c/config-6.18`
+1. **内核侧**（内建，无 `.ko`）→ 查 `target/linux/taurus/config-6.18`
 2. **用户态**（真正的 OpenWrt 包）→ 查 `.config`
 
 ---

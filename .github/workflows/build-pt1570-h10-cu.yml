@@ -7,11 +7,11 @@
 #     https://github.com/crysister/rtl9617c-immortalwrt
 #   然后叠加本仓库 patches/ 下的补丁 + configs/ 里的配置 + overlay/ 里的文件。
 #
-# ★ 每天 0 点（UTC+8）自动构建一次 ★
-#   上游推了新 commit，我们第二天就拿到 —— 不用手动触发。
-#   用 cron: '8 16 * * *'（16:08 UTC = 次日 0:08 UTC+8）
-#   注意：刻意错开整点 8 分钟 —— GitHub Actions 整点是调度高峰，
-#   官方明确说明整点的 scheduled run 会被延迟甚至丢弃。
+# ★ 每 8 小时自动构建一次 ★
+#   用 cron: '37 */8 * * *' → UTC 00:37 / 08:37 / 16:37，
+#   对应北京时间 08:37 / 16:37 / 次日 00:37；上游有新 commit 最多 8 小时后就能拿到。
+#   注意：刻意错开整点及 :15/:30/:45 —— GitHub Actions 调度高峰的
+#   scheduled run 会被延迟甚至丢弃。
 #
 #   手动触发：Actions -> "Build PT1570-H10-CU Firmware" -> Run workflow
 #
@@ -23,11 +23,12 @@
 name: Build PT1570-H10-CU Firmware
 
 on:
-  # ★ 每天 0 点（北京时间）自动构建 ★
-  # GitHub Actions 的 cron 用 UTC。北京时间 0:08 = UTC 16:08（前一天）。
-  # 错开整点 8 分钟，避开 GitHub 调度高峰，防止被延迟/丢弃。
+  # ★ 每 8 小时定时构建一次：UTC 00:37 / 08:37 / 16:37 ★
+  #   对应北京时间 08:37 / 16:37 / 次日 00:37。
+  # GitHub Actions 的 cron 用 UTC；错开整点高峰期，防止被延迟/丢弃。
+  # 想改间隔只动这一行即可，例如每 6 小时：'37 */6 * * *'
   schedule:
-    - cron: '8 16 * * *'
+    - cron: '37 */8 * * *'
 
   workflow_dispatch:
     inputs:
@@ -63,7 +64,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 定时构建不应该打断一个正在跑 2-4 小时的编译；只有推送新 workflow 时才取消旧 run。
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
@@ -300,14 +302,14 @@ jobs:
           #
           # ★ 目标位置很关键 ★
           #
-          # 本项目统一通过 target/linux/rtl9617c/base-files/ 安装到 rootfs。
+          # 本项目统一通过 target/linux/taurus/base-files/ 安装到 rootfs。
           # 依据 package/base-files/Makefile:
           #
           #     if [ -d $(PLATFORM_DIR)/base-files/. ]; then \
           #         $(CP) $(PLATFORM_DIR)/base-files/* $(1)/; \
           #     fi
           #
-          # PLATFORM_DIR = target/linux/rtl9617c/（本 target 的目录）。
+          # PLATFORM_DIR = target/linux/taurus/（本 target 的目录）。
           #
           # 上一版把文件拷到了源码树根目录（wrt/etc/... 、wrt/usr/libexec/...），
           # 那里不会被打包 —— 编译完全成功，Apply overlay 也显示 success，
@@ -346,7 +348,7 @@ jobs:
           #
           # 下面所有路径都从 $WRT 派生，不再手写前缀。
           WRT="$GITHUB_WORKSPACE/wrt"
-          DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          DTS="$WRT/target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts"
           [ -f "$DTS" ] || { echo "ERROR: 缺少 $DTS" >&2; exit 1; }
           # ★ 先确认 python 真的能用 ★
           # 下面的解析依赖 python 运行；没有它的话解析器会静默失败，
@@ -423,7 +425,7 @@ jobs:
 
           # lights_toggle 的 USB 灯恢复：上游写死了 R10 才有的 LED_USB1，
           # 这台机器只有 LED_USB0 —— 不修的话按第二次恢复时 USB 灯回不来。
-          LT="$WRT/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
+          LT="$WRT/target/linux/taurus/base-files/etc/rc.button/lights_toggle"
           [ -f "$LT" ] || { echo "ERROR: 缺少 $LT" >&2; exit 1; }
           if grep -q 'LED_USB0' "$LT"; then
             echo "OK: lights_toggle 会恢复实际存在的 USB 灯"
@@ -435,7 +437,7 @@ jobs:
           fi
 
           # image/Makefile 里的过期包名
-          IMG="$WRT/target/linux/rtl9617c/image/Makefile"
+          IMG="$WRT/target/linux/taurus/image/Makefile"
           [ -f "$IMG" ] || { echo "ERROR: 缺少 $IMG" >&2; exit 1; }
           if grep -q 'mtr-nojson' "$IMG" && grep -qE 'socat conntrack$' "$IMG"; then
             echo "OK: image/Makefile 包名已修正"
@@ -496,11 +498,11 @@ jobs:
           WRT="$GITHUB_WORKSPACE/wrt"
           MISSING=""
           for f in \
-            "$WRT/target/linux/rtl9617c/config-6.18" \
-            "$WRT/target/linux/rtl9617c/dts/rtk-taurus.dtsi" \
-            "$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts" \
-            "$WRT/target/linux/rtl9617c/image/Makefile" \
-            "$WRT/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
+            "$WRT/target/linux/taurus/config-6.18" \
+            "$WRT/target/linux/taurus/dts/rtk-taurus.dtsi" \
+            "$WRT/target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts" \
+            "$WRT/target/linux/taurus/image/Makefile" \
+            "$WRT/target/linux/taurus/base-files/etc/rc.button/lights_toggle"
           do
             if [ -f "$f" ]; then
               echo "  OK   ${f#$WRT/}"
@@ -549,7 +551,7 @@ jobs:
           fi
           make defconfig
           echo "=== target / device ==="
-          grep -E '^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE|DEVICE_)' .config | head -20
+          grep -E '^CONFIG_TARGET_(taurus|MULTI|PER_DEVICE|DEVICE_)' .config | head -20
           echo "=== key packages ==="
           grep -E '^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk|adb)' .config | head -20
 
@@ -636,7 +638,7 @@ jobs:
             echo "  OK $p"
           done
           # 内核侧：内建，没有 .ko 包，只能查内核 config
-          KCFG="$WRT/target/linux/rtl9617c/config-6.18"
+          KCFG="$WRT/target/linux/taurus/config-6.18"
           for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
                    CONFIG_USB_UAS CONFIG_USB_LEDS_TRIGGER_USBPORT; do
             grep -q "^${k}=y$" "$KCFG" \
@@ -655,8 +657,8 @@ jobs:
           #
           # 上一版把两个都指向 rtk-taurus.dtsi 了，而那个文件里
           # 根本没有 &usb3 节点 —— 插上手机依然不认。
-          DTSI="$WRT/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
-          DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+          DTSI="$WRT/target/linux/taurus/dts/rtk-taurus.dtsi"
+          DTS="$WRT/target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts"
           grep -q 'compatible = "snps,dwc3"' "$DTSI" \
             || { echo "ERROR: DTS 里找不到 DWC3 控制器 —— USB 用不了" >&2; exit 1; }
           # ★ status = "okay" 不一定在板级文件里 ★
@@ -773,7 +775,7 @@ jobs:
               find bin -maxdepth 4 2>/dev/null | head -80 || true
               echo
               echo "=== key .config lines ==="
-              grep -E "^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE|DEVICE_)|^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk|adb)" \
+              grep -E "^CONFIG_TARGET_(taurus|MULTI|PER_DEVICE|DEVICE_)|^CONFIG_PACKAGE_(wpad|rtl9617c|kmod-rtw89|luci-theme-argon|fitblk|adb)" \
                 .config 2>/dev/null | head -40 || true
             } > ci-diag.txt 2>&1
             cat ci-diag.txt >&2
@@ -823,14 +825,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p output
-          if [ ! -d wrt/bin/targets/rtl9617c/generic ]; then
-            echo "ERROR: wrt/bin/targets/rtl9617c/generic missing -- image stage produced nothing" >&2
+          if [ ! -d wrt/bin/targets/taurus/generic ]; then
+            echo "ERROR: wrt/bin/targets/taurus/generic missing -- image stage produced nothing" >&2
             find wrt/bin -maxdepth 4 2>/dev/null | head -60 >&2 || true
             tail -200 wrt/build.log 2>/dev/null >&2 || true
             exit 1
           fi
           shopt -s nullglob
-          find wrt/bin/targets/rtl9617c/generic/ -maxdepth 1 -type f \
+          find wrt/bin/targets/taurus/generic/ -maxdepth 1 -type f \
             \( -name '*youhua_pt1570_h10_cu_2p5g*sysupgrade.itb' -o \
                -name '*youhua_pt1570_h10_cu_2p5g*recovery.itb' -o \
                -name 'profiles.json' -o -name '*.manifest' \) \
@@ -872,10 +874,11 @@ jobs:
       # 发布 Release
       #
       # 只在 master/main 上发布，而且**不覆盖**已有的 tag ——
-      # 每天构建都产生一个新 tag（tag 里带时间戳），所以不会冲突。
+      # 每次定时构建都产生一个新 tag（tag 里带时间戳），所以不会冲突。
+      # 定时构建（每 8 小时）自动发 Release，方便免登录下载。
       # ───────────────────────────────────────────────────────────────────
       - name: Publish GitHub Release
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && (github.event_name == 'push' || inputs.upload_release)
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && (github.event_name == 'schedule' || github.event_name == 'push' || inputs.upload_release == true)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

@@ -33,7 +33,7 @@ CONFIG_TARGET_PREINIT_NETMASK="255.255.255.0"
 
 ## 为什么改完之后没被覆盖
 
-`target/linux/rtl9617c/base-files/etc/board.d/` 里的板级脚本只设置
+`target/linux/taurus/base-files/etc/board.d/` 里的板级脚本只设置
 LAN 设备和协议，**从不碰地址** —— 所以 preinit 写的地址就是最终地址。
 
 ## 验证

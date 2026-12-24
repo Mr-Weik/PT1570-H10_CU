@@ -10,8 +10,8 @@
 #   5. 编译出 sysupgrade.itb / recovery.itb
 #
 # ★ 为什么是"跟随"而不是"锁定" ★
-#   上游修了东西我们要能第一时间拿到 —— 每天 CI 拉一次最新，
-#   上游推了新 commit，第二天我们的固件里就有了。
+#   上游修了东西我们要能第一时间拿到 —— 每 8 小时 CI 拉一次最新，
+#   上游推了新 commit，最多 8 小时后我们的固件里就有了。
 #   代价是稳定性不再由锁线保证，所以要有断言兜底：
 #   上游 2026-12 已把面板按键、lights_toggle、image/Makefile 包名全修完，
 #   patches/ 目录已删除，第 4 步只保留"上游现状自检"。
@@ -192,7 +192,7 @@ else
     #   期望（与原厂 DTB 一致）：
     #     bank3 bit7 = KEY_LIGHTS_TOGGLE  （关灯）
     #     bank3 bit3 = KEY_WPS_BUTTON     （WPS）
-    DTS="$WRT/target/linux/rtl9617c/dts/rtl9617c-pt1570-h10-cu.dts"
+    DTS="$WRT/target/linux/taurus/dts/rtl9617c-pt1570-h10-cu.dts"
     [ -f "$DTS" ] || die "找不到 $DTS"
 
     PY_LED="$(command -v python3 || command -v python)"
@@ -281,7 +281,7 @@ PYEOF
     #
     # 上游写死了 R10 才有的 LED_USB1，这台机器只有 LED_USB0 ——
     # 不修的话按第二次恢复时 USB 灯回不来。
-    LT="$WRT/target/linux/rtl9617c/base-files/etc/rc.button/lights_toggle"
+    LT="$WRT/target/linux/taurus/base-files/etc/rc.button/lights_toggle"
     [ -f "$LT" ] || die "找不到 $LT"
     if grep -q 'LED_USB0' "$LT"; then
         echo "      OK: lights_toggle 会恢复实际存在的 USB 灯"
@@ -293,7 +293,7 @@ PYEOF
     fi
 
     # (3) image/Makefile 里的过期包名
-    IMG="$WRT/target/linux/rtl9617c/image/Makefile"
+    IMG="$WRT/target/linux/taurus/image/Makefile"
     [ -f "$IMG" ] || die "找不到 $IMG"
     if grep -q 'mtr-nojson' "$IMG" && grep -qE 'socat conntrack$' "$IMG"; then
         echo "      OK: image/Makefile 包名已修正"
@@ -356,7 +356,7 @@ make defconfig || die "make defconfig 失败"
 
 echo
 echo "=== 目标设备 ==="
-grep -E '^CONFIG_TARGET_(rtl9617c|MULTI|PER_DEVICE)' .config | head -10
+grep -E '^CONFIG_TARGET_(taurus|MULTI|PER_DEVICE)' .config | head -10
 grep -E '^CONFIG_TARGET_DEVICE' .config | head -10 || true
 echo "=== 关键包 ==="
 grep -E '^CONFIG_PACKAGE_(wpad|kmod-rtw89|kmod-rtl9617c-wfo|rtl9617c-pon-control|luci-theme-argon|adb)' .config | head -20
@@ -466,11 +466,11 @@ for p in kmod-usb-core kmod-usb-dwc3 \
 done
 [ -z "$USB_MISSING" ] || die "USB 相关的包没进镜像：$USB_MISSING"
 
-# 内核侧的 USB 能力：这些是**内建**在 target/linux/rtl9617c/config-6.18
+# 内核侧的 USB 能力：这些是**内建**在 target/linux/taurus/config-6.18
 # 里的，必须=y，否则 USB 根本用不了（而且它们没有对应的 .ko 包，
 #没法在 .config 里补）。
 echo "  --- 内核侧（内建，无 .ko）---"
-KCFG="$WRT/target/linux/rtl9617c/config-6.18"
+KCFG="$WRT/target/linux/taurus/config-6.18"
 KERNEL_USB_MISSING=""
 for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
          CONFIG_USB_UAS CONFIG_USB_LEDS_TRIGGER_USBPORT; do
@@ -481,11 +481,11 @@ for k in CONFIG_USB_DWC3 CONFIG_USB_DWC3_HOST CONFIG_USB_STORAGE \
     fi
 done
 [ -z "$KERNEL_USB_MISSING" ] || die "内核 config 里缺 $KERNEL_USB_MISSING
-     USB 驱动是**内建**的（没有 .ko），必须在 target/linux/rtl9617c/config-6.18 里
+     USB 驱动是**内建**的（没有 .ko），必须在 target/linux/taurus/config-6.18 里
      直接改 —— .config 里补不了。"
 
 # USB 控制器必须是 DWC3 并且在 DTS 里启用 —— 这个错了 USB 插上不认。
-DTSI="$WRT/target/linux/rtl9617c/dts/rtk-taurus.dtsi"
+DTSI="$WRT/target/linux/taurus/dts/rtk-taurus.dtsi"
 if ! grep -q 'compatible = "snps,dwc3"' "$DTSI"; then
     die "DTS 里找不到 DWC3 控制器（compatible = \"snps,dwc3\"）—— USB 用不了"
 fi
@@ -630,7 +630,7 @@ WRT="$WRT" bash "$HERE/overlay.sh" verify || die "固件内容验证失败"
 
 step "产物"
 # =============================================================================
-OUT="$WRT/bin/targets/rtl9617c/generic"
+OUT="$WRT/bin/targets/taurus/generic"
 [ -d "$OUT" ] || die "没有产出目录 $OUT"
 ls -lh "$OUT"/*pt1570* 2>/dev/null || ls -lh "$OUT" | head -20
 

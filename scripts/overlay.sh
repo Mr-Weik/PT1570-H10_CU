@@ -10,7 +10,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 case "${1:-}" in
     apply)
-        DEST="$WRT/target/linux/rtl9617c/base-files"
+        DEST="$WRT/target/linux/taurus/base-files"
         [ -d "$WRT/package/base-files" ] || fail "Not an OpenWrt tree: $WRT"
         while IFS= read -r -d '' src; do
             rel="${src#"$OVERLAY/"}"
@@ -25,7 +25,7 @@ case "${1:-}" in
         # Read the rootfs embedded in the actual H10 sysupgrade FIT, rather
         # than guessing the CPU-specific build_dir or checking a package tree.
         shopt -s nullglob
-        images=("$WRT"/bin/targets/rtl9617c/generic/*youhua_pt1570_h10_cu_2p5g*sysupgrade.itb)
+        images=("$WRT"/bin/targets/taurus/generic/*youhua_pt1570_h10_cu_2p5g*sysupgrade.itb)
         [ "${#images[@]}" -eq 1 ] || fail "Expected one H10 sysupgrade.itb, found ${#images[@]}"
         # ── 挑 host 架构的工具 ─────────────────────────────────────────────
         #

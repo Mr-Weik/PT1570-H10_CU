@@ -12,12 +12,12 @@ Youhua **PT1570-H10-CU**（2.5G / 10G-EPON / Wi-Fi 6）专用固件。
 
 本仓库**不含** OpenWrt 源码。它做三件事：
 
-1. **每天 0 点自动拉取上游最新代码并构建**（GitHub Actions cron）
+1. **每 8 小时自动拉取上游最新代码并构建**（GitHub Actions cron）
 2. **把我们的配置打进去**（Argon 主题、LAN 地址 `10.0.0.1`、USB、SFTP、BTF）
 3. **只看不动**：面板按键映射、`lights_toggle` 的 USB 灯、`image/Makefile` 包名，
    上游 2026-12 已全部自己修好 —— 我们不再打补丁，只在 CI 里断言没被改回去
 
-我们**不管**上游什么时候修什么 —— 上游推了新 commit，第二天我们的固件里就有了。
+我们**不管**上游什么时候修什么 —— 上游推了新 commit，最多 8 小时后我们的固件里就有了。
 
 ### 我们钉住的东西
 
@@ -52,18 +52,18 @@ overlay/            ← 直接刷进设备的文件
   usr/libexec/usb-adb-helper.sh
 docs/
 .github/workflows/
-  build-pt1570-h10-cu.yml    ← 每日 0 点自动构建
+  build-pt1570-h10-cu.yml    ← 每 8 小时自动构建
 ```
 
 ---
 
 ## 自动构建
 
-GitHub Actions 每晚 **0 点（UTC+8）** 跑一次：
+GitHub Actions **每 8 小时**跑一次（`37 */8 * * *` → UTC 00:37 / 08:37 / 16:37，即北京时间 08:37 / 16:37 / 次日 00:37）：
 
 | | |
 |---|---|
-| cron | `0 16 * * *`（UTC 16:00 = 北京时间次日 0:00） |
+| cron | `37 */8 * * *`（错开整点，避开 GitHub 调度高峰） |
 | 产物 | `pt1570-h10-cu-sysupgrade-<时间戳>.itb` / `...recovery-...itb` |
 | Release | 每次构建打一个带时间戳的 tag，`--latest` |
 | 失败日志 | 推到 `ci-logs` 分支，<https://raw.githubusercontent.com/Mr-Weik/PT1570-H10_CU/ci-logs/build.log> |
@@ -113,7 +113,7 @@ rustup target add aarch64-unknown-linux-musl
 > 这句 sed 就匹配不到东西，可以删掉。CI 里这段在
 > `Fix rust LLVM download` 步骤，逻辑相同。
 
-产物在 `build/wrt/bin/targets/rtl9617c/generic/`。
+产物在 `build/wrt/bin/targets/taurus/generic/`。
 
 ### 临时锁定上游
 
@@ -188,8 +188,8 @@ ssh root@10.0.0.1 '/usr/libexec/usb-adb-helper.sh'
 
 ### 为什么是「跟随」而不是「锁定」
 
-上游修了东西我们要能第一时间拿到。每天 CI 拉一次最新，上游推了新 commit，
-第二天我们的固件里就有了。
+上游修了东西我们要能第一时间拿到。每 8 小时 CI 拉一次最新，上游推了新 commit，
+最多 8 小时后我们的固件里就有了。
 
 代价是稳定性不再由锁线保证 —— 所以**所有补丁必须能自我退休**：
 上游哪天自己修好了，补丁要能安静退出，而不是把构建干掉。

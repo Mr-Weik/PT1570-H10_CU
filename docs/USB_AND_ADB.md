@@ -30,7 +30,7 @@
 
 ## 内核侧不用改
 
-`target/linux/rtl9617c/config-6.18` 里本来就是：
+`target/linux/taurus/config-6.18` 里本来就是：
 
 ```
 CONFIG_USB_DWC3=y
@@ -135,7 +135,7 @@ block mount
 
 USB 音频驱动在这个树里编不出来：
 
-* `target/linux/rtl9617c/config-6.18` 里一个 `CONFIG_SND` 都没有 —— 整个音频栈没编；
+* `target/linux/taurus/config-6.18` 里一个 `CONFIG_SND` 都没有 —— 整个音频栈没编；
 * `generic/config-6.18` 里也是 `# CONFIG_SND_USB_AUDIO is not set`；
 * 而且 `kmod-usb-audio` 依赖 `AddDepends/sound` → `+kmod-sound-core`，
   那个包在 `rtl9617c` 上不存在。
